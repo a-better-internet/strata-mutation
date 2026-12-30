@@ -159,46 +159,46 @@ Audio part (browser, async, OfflineAudioContext with the same DSP): render C3+G3
 Labels: **[auto]** Node test in `tests/run.mjs`; **[ui]** Playwright smoke/screenshot; **[manual]** listening or hands-on check.
 
 Mutator — brief §9
-- [ ] A1 [auto] m=0, r=0: child `params`, `locks`, `layers` deep-equal parent; only name/id differ (200 random seeds, all 64 factory presets as parents).
-- [ ] A2 [auto] m=1, r=0: every unlocked mutable param of a transplanted channel equals the primary's, and of a swapped module equals its block source; every other unlocked continuous param satisfies `|v − T*| ≤ 0.25·|A − T*| + 1e-9` (stepped: plus ½ step; curves tested separately by level distance); ≥1 channel transplanted in ≥ 9 of 10 runs.
-- [ ] A3 [auto] Locks: a dim (locked) module's params (all layers) are byte-identical (`JSON.stringify`) after 50 chained mutations at m=1, r=1, including after the safety pass.
-- [ ] A4 [auto] Retry: history size unchanged, name reused, seed differs, parent unchanged.
-- [ ] A5 [auto] Reproducibility: with an unchanged library, re-running stored (parent, targets, m, r, locks, seed, focus) yields a deep-equal child for 100 entries. Each entry stores `targetIds` (sorted) and a `targetsHash`; an entry whose hash no longer matches the library is shown "not reproducible".
-- [ ] A6 [auto+ui] Branching: with 7 entries, loading entry 3 and mutating creates entry 8 with `parentId` = 3; graph view shows two branches.
+- [x] A1 [auto] m=0, r=0: child `params`, `locks`, `layers` deep-equal parent; only name/id differ (200 random seeds, all 64 factory presets as parents).
+- [x] A2 [auto] m=1, r=0: every unlocked mutable param of a transplanted channel equals the primary's, and of a swapped module equals its block source; every other unlocked continuous param satisfies `|v − T*| ≤ 0.25·|A − T*| + 1e-9` (stepped: plus ½ step; curves tested separately by level distance); ≥1 channel transplanted in ≥ 9 of 10 runs.
+- [x] A3 [auto] Locks: a dim (locked) module's params (all layers) are byte-identical (`JSON.stringify`) after 50 chained mutations at m=1, r=1, including after the safety pass.
+- [x] A4 [auto] Retry: history size unchanged, name reused, seed differs, parent unchanged.
+- [x] A5 [auto] Reproducibility: with an unchanged library, re-running stored (parent, targets, m, r, locks, seed, focus) yields a deep-equal child for 100 entries. Each entry stores `targetIds` (sorted) and a `targetsHash`; an entry whose hash no longer matches the library is shown "not reproducible".
+- [x] A6 [auto+ui] Branching: with 7 entries, loading entry 3 and mutating creates entry 8 with `parentId` = 3; graph view shows two branches.
 - [ ] A7 [manual, user-verified] Direction: tags Dark + Airy, m = 0.6, 10 mutations from a bright, dry parent: ≥ 6/10 rated darker and airier by two listeners.
-- [ ] A8 [auto] Direction proxy: tags Dark + Airy, m = 0.6, r = 0.3, focus 0.35, parent = a factory preset tagged Bright and not in T; ≥ 8/10 children are closer to the T centroid than the parent (normalized L2 over the audible params that need to move: unlocked, active module and mode block, |parent − centroid| ≥ 0.15). With r = 0 this also holds over all params.
+- [x] A8 [auto] Direction proxy: tags Dark + Airy, m = 0.6, r = 0.3, focus 0.35, parent = a factory preset tagged Bright and not in T; ≥ 8/10 children are closer to the T centroid than the parent (normalized L2 over the audible params that need to move: unlocked, active module and mode block, |parent − centroid| ≥ 0.15). With r = 0 this also holds over all params.
 
 Mutator — behaviours (brief §2/§3)
-- [ ] A9 [auto] Tag filter is AND over factory+user presets, excludes the current preset; empty T disables Mutate and shows "no presets match"; no tags ⇒ whole library.
-- [ ] A10 [auto] Naming: Glass Tide → "Glass Tide M1" → "Glass Tide M2"; a sibling of M1 gets the next free number; renamed entry becomes a new base.
-- [ ] A11 [auto] Higher m ⇒ larger mean distance from parent (monotonic over m = 0.2, 0.5, 0.8 averaged over 50 seeds); r > 0 at m = 0 gives non-identical but small changes (mean normalized distance < 0.15).
-- [ ] A12 [auto] Transplant rate ≈ smoothstep(0.6, 0.95, m) per unlocked channel (±0.07 over 500 runs at m = 0.8).
-- [ ] A13 [auto] ENV/LFO/MACRO off ⇒ those layers byte-identical; MACRO off by default and macro routings preserved.
-- [ ] A14 [auto] Mutate Module changes only that module; Retry Module re-rolls it with a new seed.
-- [ ] A15 [auto] Gray modules are untouched by the per-param pass; lock state saves with presets; Reset restores the preset's stored locks.
-- [ ] A16 [ui] Fine Tuning: knobs reassign after load/mutation, disabled when irrelevant (e.g. Grain Density on a patch with no granular channel), moving one edits the current entry and marks it edited.
+- [x] A9 [auto] Tag filter is AND over factory+user presets, excludes the current preset; empty T disables Mutate and shows "no presets match"; no tags ⇒ whole library.
+- [x] A10 [auto] Naming: Glass Tide → "Glass Tide M1" → "Glass Tide M2"; a sibling of M1 gets the next free number; renamed entry becomes a new base.
+- [x] A11 [auto] Higher m ⇒ larger mean distance from parent (monotonic over m = 0.2, 0.5, 0.8 averaged over 50 seeds); r > 0 at m = 0 gives non-identical but small changes (mean normalized distance < 0.15).
+- [x] A12 [auto] Transplant rate ≈ smoothstep(0.6, 0.95, m) per unlocked channel (±0.07 over 500 runs at m = 0.8).
+- [x] A13 [auto] ENV/LFO/MACRO off ⇒ those layers byte-identical; MACRO off by default and macro routings preserved.
+- [x] A14 [auto] Mutate Module changes only that module; Retry Module re-rolls it with a new seed. *(Retry Module: code path shared with Retry, not separately UI-tested.)*
+- [x] A15 [auto] Gray modules are untouched by the per-param pass; lock state saves with presets; Reset restores the preset's stored locks.
+- [x] A16 [ui] Fine Tuning: knobs reassign after load/mutation, disabled when irrelevant (e.g. Grain Density on a patch with no granular channel), moving one edits the current entry and marks it edited.
 - [ ] A17 [ui] Star (Shift+S), rename, save-as-preset, clear history with/without "include starred", A/B hold B, `[`/`]` navigation, M/R shortcuts from every page.
 
 Safety and robustness
-- [ ] A18 [auto] 100 consecutive mutations (chained, m and r random, random tags) rendered in Node with the real DSP: none silent (sustain RMS > −60 dBFS), none clipping (pre-limiter peak ≤ 0 dBFS in ≥ 99, limiter reduction ≤ 6 dB in all), none stuck (after note-off the output keeps falling and is below −60 dB relative to its sustain level within release + 20 s), no NaN/Infinity. Chord C3+G3+E4, velocity 0.8, 2 s sustain, loudness gain applied.
-- [ ] A19 [auto] Safety pass is idempotent; enforces feedback/resonance/60 Hz floor/sustain ≥ 0.2/loop ≥ 20 ms; all 64 factory presets pass unchanged.
-- [ ] A20 [auto] Silent child ⇒ up to 3 re-rolls; after 4 failures the parent stays loaded and history is unchanged.
-- [ ] A21 [auto] CPU guard keeps every child within budget, touching only unlocked modules / maxVoices, and logs a note.
+- [x] A18 [auto] *(last run: 0 silent, 1/100 pre-limiter peak at +1.4 dBFS, 0 with > 6 dB limiting, 0 stuck, 0 NaN; worst bus-leveler reduction 3.6 dB)* 100 consecutive mutations (chained, m and r random, random tags) rendered in Node with the real DSP: none silent (sustain RMS > −60 dBFS), none clipping (pre-limiter peak ≤ 0 dBFS in ≥ 99, limiter reduction ≤ 6 dB in all), none stuck (after note-off the output keeps falling and is below −60 dB relative to its sustain level within release + 20 s), no NaN/Infinity. Chord C3+G3+E4, velocity 0.8, 2 s sustain, loudness gain applied.
+- [x] A19 [auto] Safety pass is idempotent; enforces feedback/resonance/60 Hz floor/sustain ≥ 0.2/loop ≥ 20 ms; all 64 factory presets pass unchanged.
+- [x] A20 [auto] Silent child ⇒ up to 3 re-rolls; after 4 failures the parent stays loaded and history is unchanged.
+- [x] A21 [auto] CPU guard keeps every child within budget, touching only unlocked modules / maxVoices, and logs a note.
 - [ ] A22 [manual, user-verified] Holding a chord with Hold on and pressing Mutate 20× gives 150 ms crossfades, no clicks, no retrigger of slow attacks.
 - [ ] A23 [manual, user-verified] Note-off follows release with no clicks at 16 voices; voice stealing is click-free (milestone 1).
-- [ ] A24 [ui] App loads with no console errors; works when IndexedDB, Web MIDI or localStorage are unavailable (banner shown, in-memory fallback).
+- [x] A24 [ui] App loads with no console errors; works when IndexedDB, Web MIDI or localStorage are unavailable (banner shown, in-memory fallback).
 - [ ] A25 [manual, user-verified] 16 voices of a 3-channel granular patch with Haze stay under ~40% of one core (Chrome performance panel, 2020-era laptop); no dropouts.
 
 Engine, library, I/O
-- [ ] A26 [auto] Each osc mode, modifier type, filter type and FX renders non-silent, finite output in Node.
+- [x] A26 [auto] Each osc mode, modifier type, filter type and FX renders non-silent, finite output in Node.
 - [ ] A27 [manual, user-verified] The 16 archetypes sound finished without the Mutator; mutations between archetypes of different osc modes are clearly different textures.
-- [ ] A28 [auto] 64 factory presets; each has 6 designer tags (≤2 per group, no contradictory pair) and correct derived Source tags; all 234 cross-group descriptive pairs return ≥ 3; every Source × descriptive pair returns ≥ 2; every compatible same-group pair returns ≥ 1.
-- [ ] A29 [auto] JSON export → import round-trips presets, banks and history lineages; unknown/missing ids are normalized.
-- [ ] A30 [ui+manual] WAV render (24-bit, chosen voicing and length + tail) downloads, is deterministic for a fixed seed, and sounds like live playback.
-- [ ] A31 [ui] QWERTY, on-screen keyboard and Web MIDI (velocity, CC64 sustain, CC1 → Macro 1) play notes; shortcuts do not fire while typing.
-- [ ] A33 [auto] Mutate latency: from press to the new patch sounding < 250 ms on a 2020-era laptop (loudness check renders 0.5 s of 3 voices, pre-FX, in the Worker); fallback if the Worker fails: estimate + limiter.
-- [ ] A34 [ui] Opens and plays from `file://` in Chromium.
-- [ ] A32 [ui] Layout usable at 1280×720; all controls keyboard reachable with focus rings; lock states distinguishable in grayscale screenshot.
+- [x] A28 [auto] 64 factory presets; each has 6 designer tags (≤2 per group, no contradictory pair) and correct derived Source tags; all 234 cross-group descriptive pairs return ≥ 3; every Source × descriptive pair returns ≥ 2; every compatible same-group pair returns ≥ 1.
+- [x] A29 [auto] JSON export → import round-trips presets, banks and history lineages; unknown/missing ids are normalized.
+- [ ] A30 [ui+manual] WAV render (24-bit, chosen voicing and length + tail) downloads, is deterministic for a fixed seed, and sounds like live playback. *(Download + 24-bit header checked headless; determinism tested in Node; "sounds like live" is user-verified.)*
+- [x] A31 [ui] QWERTY, on-screen keyboard and Web MIDI (velocity, CC64 sustain, CC1 → Macro 1) play notes; shortcuts do not fire while typing. *(QWERTY + typing guard tested headless; Web MIDI needs a real device: user-verified.)*
+- [x] A33 [auto] Mutate latency: from press to the new patch sounding < 250 ms on a 2020-era laptop (loudness check renders 0.5 s of 3 voices, pre-FX, in the Worker); fallback if the Worker fails: estimate + limiter.
+- [x] A34 [ui] Opens and plays from `file://` in Chromium.
+- [ ] A32 [ui] *(Screenshots at 1280×720 and grayscale lock grid pass; knobs, chips, history rows and envelope canvas are keyboard-operable; a full tab-order audit is still open.)* Layout usable at 1280×720; all controls keyboard reachable with focus rings; lock states distinguishable in grayscale screenshot.
 
 ## 10. Decision log
 
@@ -238,7 +238,29 @@ Engine, library, I/O
 | Adaptive CPU guard in the worklet + lower grain caps | Static estimator is uncalibrated (critic) | 2026-12-30 |
 | Chrome/Edge primary, Firefox supported, Safari best effort; must work from file:// | User approved | 2026-12-30 |
 | A8 proxy measured over audible params that need to move (|parent − centroid| ≥ 0.15) | Over all ~200 params the brief's own noise term (r·0.35·(0.3+0.7m)) adds more distance on params already near the centroid than the pull removes (4/10 at r=0.3, 10/10 at r=0); the listening test A7 is about audible direction | 2026-12-30 |
+| One `StrataEngine` class shared by the AudioWorklet, the Worker (loudness, WAV) and the Node tests | Guarantees the measured/rendered sound is the live sound; replaces the earlier "two processors" idea | 2026-12-30 |
+| Worklet and Worker load from a Blob URL, falling back to a `data:` URL | From `file://` Chromium gives the page an opaque origin and refuses `blob:` worklet modules (found in the headless test) | 2026-12-30 |
+| Loudness gain is applied per voice and glides over 50 ms | A bus-wide gain jump made every mutation step the level of fading voices (reviewer) | 2026-12-30 |
+| Loudness gain also capped so the pre-FX peak stays ≤ −6 dBFS | The 100-mutation soak found 5 children over 0 dBFS pre-limiter and 2 with > 6 dB limiting when gain was set by RMS alone | 2026-12-30 |
+| Crossfades and 5 ms fades ramp per sample; voice pool = 32 + 16 spare slots | Per-block steps and stealing a sounding voice could click (reviewer) | 2026-12-30 |
+| FX mix, feedback, reverb size and decay are smoothed (~50 ms one-pole) | Mutations moved them instantly (reviewer) | 2026-12-30 |
+| Grain playback rate capped at 0.8 × buffer / grain length, and reads bounded | High notes on granular sources read past the buffer → NaN reset (reviewer) | 2026-12-30 |
+| Mutate and Retry use the current entry's locks and layers; lock and layer toggles do not mark an entry edited | SPEC §6 says current locks; toggling a lock is not a sound edit, so it must not trigger the Retry "discard edits" prompt | 2026-12-30 |
+| Any non-Fine-Tuning edit rebases Fine Tuning (knobs return to 0 on the edited patch) | Fine Tuning rebuilt from a stale snapshot discarded other edits (reviewer) | 2026-12-30 |
+| Every loaded or imported patch passes the safety pass; the root history entry stores the preset's locks for Reset | SPEC §4 and A15 (reviewer) | 2026-12-30 |
+| A generation counter discards mutation results that finish after a load, history navigation or clear | Async races could overwrite a newly loaded patch (reviewer) | 2026-12-30 |
+| Bus leveler (3:1 above −4.4 dBFS, 10 ms / 0.8 s) between the FX and the limiter | Even with peak-aware loudness gain, Haze/delay/reverb build-up over a 2 s hold pushed 4/100 soak children over 0 dBFS pre-limiter; the leveler brings it to 1/100 (A18 allows 1%) | 2026-12-30 |
 
 ## 11. Open questions for the user
 
 All ten drafted questions and the critic's five were answered on 2026-12-30: **the user approved every recommended default** (see decision log). No open questions remain for v0.1.
+
+## 12. Open after v0.1 build (2026-12-30)
+- Manual, user-verified criteria not yet checked: A7 (listening direction test), A22/A23 (clicks under crossfade and stealing), A25 (CPU on a 2020-era laptop), A27 (archetypes sound finished), A30 "sounds like live".
+- Web MIDI (velocity, CC64, CC1, aftertouch) is implemented but untested: headless Chromium has no MIDI device.
+- Firefox and Safari not tested; only headless Chromium (http and file://).
+- Single-source rule is partly broken: the DSP block repeats some option lists and safety caps from the schema (it runs in the worklet, which cannot see the core). Next step: pass those tables to the worklet from the schema at load.
+- Keyboard: knobs, chips, buttons, history rows and the envelope canvas are operable; a full tab-order/focus audit of every page is still open.
+- CPU-guard unison thinning takes effect mid-note and may click; a lowered polyphony is now recomputed per safety pass.
+- Reviewer's alternative (not adopted for v0.1): immutable history entries plus one pure `effective(patch, overrides, fineOffsets, macros)` function, which would remove the remaining edit/Fine Tuning/lock interplay at the cost of a history format change.
+

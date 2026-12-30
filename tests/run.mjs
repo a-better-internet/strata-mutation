@@ -259,7 +259,17 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
     const { L, R } = renderPatch(s, 1.5, 0.2); const r = rmsOf(L, R, Math.round(0.5 * SR), Math.round(1.5 * SR));
     if (!finite(L, R) || !(r > 1e-4)) { ok = false; detail = name + ' rms ' + r; }
   }
+  // high notes on granular / sample sources (grain reads must stay inside the source buffer)
+  for (const src of ['Air', 'Glass', 'Vocal', 'Breath', 'Table']) for (const note of [96, 108]) {
+    const p = C.deepClone(base); p.params['chA.osc.mode'] = 'granular'; p.params['chA.osc.gr.source'] = src; p.params['chA.osc.gr.size'] = 500; p.params['chA.osc.gr.reverse'] = 1; p.params['chA.osc.gr.pitchSpray'] = 12;
+    const s = C.safetyPass(p, {}); eng.reset(7); eng.setPatch(C.applyMacros(s), s.meta, 'hard'); eng.nanResets = 0; const { L, R } = eng.renderChord([note], 1, 0.1);
+    if (!finite(L, R) || eng.nanResets) { ok = false; detail = 'granular ' + src + ' note ' + note + ' NaN'; }
+  }
   check('A26 every osc mode, modifier, filter, FX and source renders non-silent finite audio (' + variants.length + ' variants)', ok, detail);
+}
+{
+  const p = lib[9]; const r1 = renderPatch(p, 1, 0.5); const a = Float32Array.from(r1.L); eng.noteOn(60, 1); const junk = new Float32Array(4800); eng.process(junk, junk.slice(), 4800); const r2 = renderPatch(p, 1, 0.5);
+  check('A30 offline render is deterministic across repeated renders', a.every((x, i) => x === r2.L[i]));
 }
 {
   let worst = 0; for (const p of lib) { const t0 = performance.now(); eng.measureRms(p.params, p.meta); worst = Math.max(worst, performance.now() - t0); }
@@ -267,19 +277,19 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
 }
 {
   const N = QUICK ? 15 : 100; const t0 = performance.now();
-  let silent = 0, clipped = 0, heavyLimit = 0, stuck = 0, nan = 0, made = 0; const notes = [];
+  let levelWorst = 0, silent = 0, clipped = 0, heavyLimit = 0, stuck = 0, nan = 0, made = 0; const notes = [];
   let parent = C.deepClone(lib[0]);
   const allTags = Object.values(C.TAG_GROUPS).flat();
   for (let i = 0; i < N; i++) {
     let T = []; let tags = [];
     for (let k = 0; k < 10 && !T.length; k++) { tags = rngT() < 0.3 ? [] : rngT() < 0.6 ? [allTags[rint(allTags.length)]] : [allTags[rint(allTags.length)], allTags[rint(allTags.length)]]; T = C.filterLibrary(lib, tags, parent.id); }
     const m = rngT(), r = rngT();
-    const res = await C.safeMutate(parent, T, m, r, { locked: C.lockedSetOf(parent), layers: parent.layers }, (rngT() * 4294967296) >>> 0, {}, async (p) => eng.measureRms(p.params, p.meta));
+    const res = await C.safeMutate(parent, T, m, r, { locked: C.lockedSetOf(parent), layers: parent.layers }, (rngT() * 4294967296) >>> 0, {}, async (p) => ({ rms: eng.measureRms(p.params, p.meta), peak: eng.measPeak }));
     if (!res) { silent++; notes.push('#' + i + ' all attempts silent'); continue; }
     made++;
     const child = res.child; const amp = C.CHANNELS.filter((c) => child.params['ch' + c + '.amp.on']).map((c) => child.params['ch' + c + '.env.amp']);
     const release = Math.max(...amp.map((e) => { let s = 0; for (let k = e.sus + 1; k < e.pts.length; k++) s += e.pts[k][0]; return s; }));
-    eng.reset(7); eng.setPatch(C.applyMacros(child), child.meta, 'hard'); eng.nanResets = 0; eng.maxReduction = 0; eng.prePeak = 0;
+    eng.reset(7); eng.setPatch(C.applyMacros(child), child.meta, 'hard'); eng.nanResets = 0; eng.maxReduction = 0; eng.prePeak = 0; eng.maxLevel = 0;
     const hold = 2, B = 4800; const L = new Float32Array(B), R = new Float32Array(B);
     for (const nt of [48, 55, 64]) eng.noteOn(nt, 0.8);
     let susSq = 0, susN = 0;
@@ -289,13 +299,14 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
     const limit = (release + 20) * SR; let ok = false;
     for (let t = 0; t < limit; t += B) { eng.process(L, R, B); const r2 = rmsOf(L, R, 0, B); if (t > release * SR && r2 < sus * 1e-3) { ok = true; break; } }
     if (!(sus > 1e-3)) { silent++; notes.push('#' + i + ' ' + child.name + ' sustain ' + (20 * Math.log10(sus)).toFixed(1) + ' dBFS'); }
-    if (eng.prePeak > 1) clipped++;
+    if (eng.prePeak > 1) { clipped++; notes.push('#' + i + ' pre-limiter peak +' + (20 * Math.log10(eng.prePeak)).toFixed(1) + ' dBFS'); }
+    levelWorst = Math.max(levelWorst, eng.maxLevel);
     if (eng.maxReduction > 0.5) { heavyLimit++; notes.push('#' + i + ' limiter ' + (20 * Math.log10(1 - eng.maxReduction)).toFixed(1) + ' dB'); }
     if (!ok) { stuck++; notes.push('#' + i + ' stuck (release ' + release.toFixed(1) + ' s)'); }
     if (eng.nanResets) nan++;
     parent = child;
   }
-  console.log('     soak: ' + made + ' children rendered in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s' + (notes.length ? '\n     ' + notes.join('\n     ') : ''));
+  console.log('     soak: ' + made + ' children rendered in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s, worst bus-leveler reduction ' + (20 * Math.log10(1 - levelWorst)).toFixed(1) + ' dB' + (notes.length ? '\n     ' + notes.join('\n     ') : ''));
   check('A18 ' + N + ' chained mutations: none silent (' + silent + ')', silent === 0);
   check('A18 pre-limiter peak ≤ 0 dBFS in ≥99% (' + clipped + ' over) and limiter ≤ 6 dB in all (' + heavyLimit + ' over)', clipped <= Math.floor(N / 100) && heavyLimit === 0);
   check('A18 none stuck after note-off (' + stuck + ') and no NaN/Infinity (' + nan + ')', stuck === 0 && nan === 0);

@@ -721,7 +721,7 @@ var STRATA_CORE = (function () {
     function mutateParam(e) {
       const u1 = rng(), u2 = rng(), u3 = rng(), u4 = rng();
       if (!e.mutable || !layerOn(e) || isLocked(e.module)) return;
-      if (isModuleInactive(parent, e.module) && !(e.isSwitch && e.module === e.module && switchOf(e.module) === e.id)) return;
+      if (isModuleInactive(parent, e.module) && !(e.isSwitch && switchOf(e.module) === e.id)) return;
       const A = parent.params[e.id];
       const t = clamp(m * (1 + 0.25 * (2 * u1 - 1)), 0, 1);
       if (e.kind === 'continuous' || e.kind === 'stepped') {
@@ -773,7 +773,7 @@ var STRATA_CORE = (function () {
     for (const sw of SCHEMA) {
       if (!sw.swapsBlock || transplantedMods.has(sw.module) || isLocked(sw.module)) continue;
       const nv = child.params[sw.id];
-      if (nv === parent.params[sw.id]) continue;
+      if (nv === parent.params[sw.id] || nv === 'off') continue;
       let src = null;
       for (let k = 0; k < T.length; k++) {
         const cand = T[(pIdx + k) % T.length];
@@ -841,6 +841,7 @@ var STRATA_CORE = (function () {
     budget = budget || CPU_BUDGET;
     const p = deepClone(patch); const P = p.params; const notes = [];
     const free = (mod) => !locked[mod];
+    p.meta.maxVoices = 16;
     for (const e of SCHEMA) if (free(e.module)) P[e.id] = sanitizeValue(e, P[e.id]);
     for (const c of CHANNELS) {
       const ch = 'ch' + c;
@@ -869,7 +870,7 @@ var STRATA_CORE = (function () {
       if (!did) { if (p.meta.maxVoices > 8) { p.meta.maxVoices -= 1; did = true; } else break; }
       cost = estimateCost(p);
     }
-    if (guard > 0) notes.push('CPU guard: lowered grain density / polyphony to ' + p.meta.maxVoices + ' voices (cost ' + Math.round(cost) + ').');
+    if (guard > 0 && !(patch.meta.notes || []).some((n) => /CPU guard/.test(n) && n.includes(p.meta.maxVoices + ' voices'))) notes.push('CPU guard: lowered grain density / polyphony to ' + p.meta.maxVoices + ' voices (cost ' + Math.round(cost) + ').');
     if (notes.length) p.meta.notes = (p.meta.notes || []).concat(notes).slice(-20);
     p.tags = presetTags(p);
     return p;
@@ -880,15 +881,18 @@ var STRATA_CORE = (function () {
   // async re-roll loop with injected measure(patch) -> rms (linear). SPEC §5.6 audio part.
   const TARGET_RMS = Math.pow(10, -18 / 20);
   const SILENT_RMS = Math.pow(10, -70 / 20);
+  const PEAK_CEIL = 0.5; // pre-FX peak ceiling (−6 dBFS) leaves headroom for FX build-up and the limiter
+  // measure() may return an RMS number or { rms, peak }
+  function gainFor(meas) { const rms = typeof meas === 'number' ? meas : meas.rms; const peak = typeof meas === 'number' ? 0 : meas.peak || 0; let g = TARGET_RMS / Math.max(rms, 1e-12); if (peak > 0) g = Math.min(g, PEAK_CEIL / peak); return { rms, g }; }
   async function safeMutate(parent, T, m, r, locks, seed, opts, measure) {
     for (let attempt = 0; attempt < 4; attempt++) {
       const s = attempt === 0 ? seed >>> 0 : hashInts(seed, attempt);
       const { child, report } = mutate(parent, T, m, r, locks, s, opts);
       const safe = safetyPass(child, locks.locked, opts && opts.budget);
-      let rms = 1;
-      try { rms = measure ? await measure(safe) : TARGET_RMS; } catch (err) { rms = TARGET_RMS; }
-      const gain = TARGET_RMS / Math.max(rms, 1e-12);
-      if (!(rms > SILENT_RMS) || gain > 16) continue;
+      let meas = TARGET_RMS;
+      try { meas = measure ? await measure(safe) : TARGET_RMS; } catch (err) { meas = TARGET_RMS; }
+      const { rms, g: gain } = gainFor(meas);
+      if (!(rms > SILENT_RMS) || TARGET_RMS / Math.max(rms, 1e-12) > 16) continue;
       safe.meta.normGain = +clamp(gain, 1 / 16, 16).toPrecision(5);
       report.seed = s; report.attempts = attempt + 1;
       return { child: safe, report };
@@ -913,7 +917,7 @@ var STRATA_CORE = (function () {
     const id = 'h' + (++h.seq);
     const base = baseName(patch.name);
     const p = deepClone(patch);
-    const e = { id, seq: h.seq, parentId: null, kind: 'load', base, rank: 0, n: 0, name: p.name, patch: p, starred: false, edited: false, origin: patch.id };
+    const e = { id, seq: h.seq, parentId: null, kind: 'load', base, rank: 0, n: 0, name: p.name, patch: p, starred: false, edited: false, origin: patch.id, presetLocks: deepClone(patch.locks), presetLayers: deepClone(patch.layers) };
     h.entries[id] = e; return e;
   }
   function histAddChild(h, parentId, patch, prov) {
@@ -1245,7 +1249,7 @@ var STRATA_CORE = (function () {
     MOD_TYPES, FILTER_TYPES, LFO_DESTS, ENV_TARGETS, HAZE_PITCH, SCHEMA, BY_ID, PARAMS_OF_MODULE, DEFAULT_FOCUS, CPU_BUDGET, MAX_ENV_POINTS, LFOS, MACROS, MACRO_SLOTS,
     mulberry32, hashInts, hashString, clamp, lerp, smoothstep, deepClone, norm, denorm, formatValue, roundStep, sanitizeValue,
     validCurve, blendCurve, averageCurves, curveTimes, newPatch, normalizePatch, isModuleInactive, isParamActive, switchOf, channelOf, deriveSourceTags, presetTags,
-    filterLibrary, targetsHash, centroid, effectiveTarget, mutate, safetyPass, estimateCost, fixAmpEnv, lockedSetOf, onlyModuleUnlocked, safeMutate, TARGET_RMS, SILENT_RMS,
+    filterLibrary, targetsHash, centroid, effectiveTarget, mutate, safetyPass, estimateCost, fixAmpEnv, lockedSetOf, onlyModuleUnlocked, safeMutate, TARGET_RMS, SILENT_RMS, gainFor,
     baseName, createHistory, histList, histChildren, histIsLeaf, histAddRoot, histAddChild, histCanRetry, histRetry, histRename, histClear, histLineage, histRestore,
     applyMacros, FINE_TUNING, applyFineTune, buildFactory, FACTORY_NAMES,
   };
@@ -1375,6 +1379,7 @@ var STRATA_DSP = (function () {
 
   // ---------- helpers ----------
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const C_clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
   function curveShape(x, c) { if (c > 0.001) return 1 - Math.pow(1 - x, 1 + 3 * c); if (c < -0.001) return Math.pow(x, 1 - 3 * c); return x; }
   function compileEnv(c) {
     const n = c.pts.length; const L = new Float64Array(n), D = new Float64Array(n), C = new Float64Array(n);
@@ -1470,7 +1475,7 @@ var STRATA_DSP = (function () {
       this.sr = sr; this.src = buildSources(); this.cp = null; this.measure = false; this.bypassFx = false;
       this.quality = 1; this.voices = []; this.noteCounter = 0; this.sustainPedal = false; this.nanResets = 0;
       this.peak = 0; this.rms = 0; this.maxReduction = 0; this.prePeak = 0; this.grains = 0;
-      for (let i = 0; i < MAX_VOICES; i++) this.voices.push(this.makeVoice());
+      for (let i = 0; i < MAX_VOICES + 16; i++) this.voices.push(this.makeVoice()); // spare slots so fading/crossfading voices are never cut
       this.bufL = new Float32Array(CB); this.bufR = new Float32Array(CB); this.busL = new Float32Array(CB); this.busR = new Float32Array(CB);
       this.monoLfo = [0, 1, 2, 3].map(() => ({ ph: 0, a: 0, b: 0 }));
       this.initFx(); this.reset(seed || 1);
@@ -1530,7 +1535,7 @@ var STRATA_DSP = (function () {
       this.startVoice(v, note, vel, this.cp, false, null);
     }
     startVoice(v, note, vel, cp, xfade, from) {
-      v.active = true; v.note = note; v.vel = vel; v.cp = cp; v.age = ++this.noteCounter; v.rel = false; v.held = false; v.kill = false; v.xf = 1; v.xfT = 1; v.xfStep = 0; v.time = from ? from.time : 0;
+      v.active = true; v.ng = null; v.note = note; v.vel = vel; v.cp = cp; v.age = ++this.noteCounter; v.rel = false; v.held = false; v.kill = false; v.xf = 1; v.xfT = 1; v.xfStep = 0; v.time = from ? from.time : 0;
       v.rng = rngOf((this.noteCounter * 2654435761) ^ (note * 40503) ^ 0x9e37);
       const r = v.rng;
       for (let c = 0; c < 3; c++) {
@@ -1577,6 +1582,11 @@ var STRATA_DSP = (function () {
       for (let j = 0; j < 3; j++) { const d = v.drift[j]; d.t += dt; if (d.t >= d.len) { d.t -= d.len; d.a = d.b; d.b = v.rng() * 2 - 1; } const x = 0.5 - 0.5 * Math.cos((Math.PI * d.t) / d.len); d.v = d.a + (d.b - d.a) * x; }
       let alive = false;
       const bL = this.bufL, bR = this.bufR, busL = this.busL, busR = this.busR;
+      // crossfade / fade-out gain, ramped per sample across the block
+      const xf0 = v.xf; let xf1 = xf0;
+      // loudness gain glides (50 ms) so an 'update' with a new normGain never steps
+      const ngT = cp.normGain, ng0 = v.ng == null ? ngT : v.ng, ng1 = ng0 + (ngT - ng0) * (1 - Math.exp(-n / (0.05 * sr))); v.ng = ng1; const ngi = (ng1 - ng0) / n;
+      if (v.xfStep) { xf1 = C_clamp01(xf0 + (v.xfT > xf0 ? 1 : -1) * v.xfStep * n); if ((v.xfT >= 1 && xf1 >= 1) || (v.xfT <= 0 && xf1 <= 0)) v.xfStep = 0; }
       for (let c = 0; c < 3; c++) {
         const C = cp.ch[c], s = v.ch[c];
         if (!C.on) continue;
@@ -1599,14 +1609,13 @@ var STRATA_DSP = (function () {
         const pan = clamp(C.amp.pan + mod[c * 6 + 4] + (mt === 'pan' ? ma : 0) + v.drift[1].v * drift * 0.3, -1, 1);
         const tL = Math.cos(((pan + 1) * Math.PI) / 4) * Math.SQRT2, tR = Math.sin(((pan + 1) * Math.PI) / 4) * Math.SQRT2;
         const g0 = s.ampG, gi = (target - g0) / n; const l0 = s.gL, li = (tL - l0) / n, r0 = s.gR, ri = (tR - r0) / n;
-        let xf = v.xf;
+        const xi = (xf1 - xf0) / n;
         for (let i = 0; i < n; i++) {
-          const g = (g0 + gi * i) * xf; busL[i] += bL[i] * g * (l0 + li * i); busR[i] += bR[i] * g * (r0 + ri * i);
+          const g = (g0 + gi * i) * (xf0 + xi * i) * (ng0 + ngi * i); busL[i] += bL[i] * g * (l0 + li * i); busR[i] += bR[i] * g * (r0 + ri * i);
         }
         s.ampG = target; s.gL = tL; s.gR = tR;
       }
-      // crossfade gain ramp
-      if (v.xfStep) { v.xf += (v.xfT > v.xf ? 1 : -1) * v.xfStep * n; if (v.xf >= 1 && v.xfT >= 1) { v.xf = 1; v.xfStep = 0; } if (v.xf <= 0 && v.xfT <= 0) { v.xf = 0; v.active = false; } }
+      v.xf = xf1; if (xf1 <= 0 && v.xfT <= 0) v.active = false;
       if (!alive && v.rel) v.active = false;
       if (!cp.ch.some((C) => C.on)) v.active = false;
     }
@@ -1695,7 +1704,7 @@ var STRATA_DSP = (function () {
             const pan = (r() * 2 - 1) * width * 0.8; g.gl = Math.cos(((pan + 1) * Math.PI) / 4) * Math.SQRT2 * gain; g.gr = Math.sin(((pan + 1) * Math.PI) / 4) * Math.SQRT2 * gain;
             if (isTable) { g.fr = Math.min(FRAMES - 1, Math.round(pos * (FRAMES - 1))) * TBL; g.pos = r() * TBL; g.inc = ((f0 * ps) / sr) * TBL; }
             else {
-              const N = smp.data.length; g.inc = (f0 * ps * SRC_SR) / (smp.base * sr); if (r() < G.rev) g.inc = -g.inc;
+              const N = smp.data.length; g.inc = Math.min((f0 * ps * SRC_SR) / (smp.base * sr), (N * 0.8) / sizeS); if (r() < G.rev) g.inc = -g.inc;
               const span = Math.abs(g.inc) * sizeS; g.pos = clamp(pos * (N - span - 4), 2, N - span - 4); if (g.inc < 0) g.pos += span;
             }
           }
@@ -1712,7 +1721,7 @@ var STRATA_DSP = (function () {
           const wv = win[wI] + (win[wI + 1] - win[wI]) * (w - wI);
           let y;
           if (tab) { const ip = pos | 0, fp = pos - ip, j = ip & (TBL - 1), j2 = (j + 1) & (TBL - 1); y = tab[g.fr + j] + (tab[g.fr + j2] - tab[g.fr + j]) * fp; pos += inc; if (pos >= TBL) pos -= TBL; }
-          else { const ip = pos | 0, fp = pos - ip; y = d[ip] + (d[ip + 1] - d[ip]) * fp; pos += inc; }
+          else { const ip = pos | 0; if (ip < 0 || ip >= d.length - 1) { g.on = false; break; } const fp = pos - ip; y = d[ip] + (d[ip + 1] - d[ip]) * fp; pos += inc; }
           y *= wv; bL[i] += y * gl; bR[i] += y * gr; w += wi;
         }
         g.pos = pos; g.w = w;
@@ -1817,7 +1826,7 @@ var STRATA_DSP = (function () {
       const DL = Math.ceil(1.7 * sr); this.dl = { L: new Float32Array(DL), R: new Float32Array(DL), N: DL, w: 0, lpL: 0, lpR: 0, ph: 0, tm: 0.45 * sr, en: 0 };
       const base = [1103, 1301, 1499, 1709, 1913, 2111, 2311, 2539];
       this.rv = { lines: base.map((b) => new Float32Array(Math.ceil(b * 1.5 * (sr / 48000)) + 4)), idx: new Int32Array(8), lp: new Float64Array(8), base, ap: [142, 107, 379, 277].map((d) => ({ b: new Float32Array(Math.ceil(d * (sr / 48000)) + 1), i: 0 })), x: new Float64Array(8), en: 0 };
-      this.lim = { g: 1 }; this.dc = { xL: 0, yL: 0, xR: 0, yR: 0 };
+      this.lim = { g: 1 }; this.lev = { env: 0, g: 1 }; this.maxLevel = 0; this.dc = { xL: 0, yL: 0, xR: 0, yR: 0 };
     }
     clearFx() {
       if (!this.dr) return;
@@ -1825,19 +1834,22 @@ var STRATA_DSP = (function () {
       this.hz.L.fill(0); this.hz.R.fill(0); for (const g of this.hz.grains) g.on = false; for (const a of this.hz.ap) a.fill(0); this.hz.lpL = this.hz.lpR = this.hz.fbL = this.hz.fbR = 0;
       this.ch.L.fill(0); this.ch.R.fill(0); this.dl.L.fill(0); this.dl.R.fill(0); this.dl.lpL = this.dl.lpR = 0;
       for (const l of this.rv.lines) l.fill(0); this.rv.lp.fill(0); for (const a of this.rv.ap) a.b.fill(0);
-      this.lim.g = 1; this.dc = { xL: 0, yL: 0, xR: 0, yR: 0 };
+      this.lim.g = 1; this.lev = { env: 0, g: 1 }; this.maxLevel = 0; this.dc = { xL: 0, yL: 0, xR: 0, yR: 0 };
+      d.w = 0; d.op = 0; d.t = 0; d.peaks = []; this.hz.w = 0; this.hz.next = 0; this.ch.w = 0; this.ch.ph = 0; this.dl.w = 0; this.dl.ph = 0; this.dl.tm = 0.45 * this.sr; this.rv.idx.fill(0); this.hz.apI = [0, 0, 0, 0];
+      for (const st of [d, this.hz, this.ch, this.dl, this.rv]) { st.en = 0; st.mixS = st.fbS = st.sizeS = st.decS = null; } this.rv.lastSize = null;
     }
+    smix(st, key, target, n) { const k = 1 - Math.exp(-n / (0.05 * this.sr)); const cur = st[key] == null ? target : st[key]; const v = cur + (target - cur) * k; st[key] = v; return v; }
     ramp(st, on, n) { const target = on ? 1 : 0; const step = n / (0.03 * this.sr); if (st.en < target) st.en = Math.min(1, st.en + step); else if (st.en > target) st.en = Math.max(0, st.en - step); return st.en; }
     fxDrift(F, L, R, n) {
       const d = this.dr; const en0 = d.en, en = this.ramp(d, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr;
+      const sr = this.sr; const mix = this.smix(d, 'mixS', F.mix, n);
       for (let i = 0; i < n; i++) {
         const xl = L[i], xr = R[i];
         d.inL[d.w] = xl; d.inR[d.w] = xr; const dl = d.dryL[d.w], drr = d.dryR[d.w]; d.dryL[d.w] = xl; d.dryR[d.w] = xr;
         d.w = (d.w + 1) & 1023;
         const wl = d.outL[d.op], wr = d.outR[d.op]; d.outL[d.op] = 0; d.outR[d.op] = 0; d.op = (d.op + 1) & 2047;
         if (++d.hop >= 256) { d.hop = 0; this.driftFrame(F); }
-        const yl = dl * (1 - F.mix) + wl * F.mix, yr = drr * (1 - F.mix) + wr * F.mix;
+        const yl = dl * (1 - mix) + wl * mix, yr = drr * (1 - mix) + wr * mix;
         L[i] = xl + (yl - xl) * en; R[i] = xr + (yr - xr) * en;
       }
     }
@@ -1873,10 +1885,11 @@ var STRATA_DSP = (function () {
       const sr = this.sr, win = this.src.wins[0], N = h.N; const sizeS = (F.size * sr) / 1000;
       const ratios = HAZE_RATIOS[F.pitch] || HAZE_RATIOS['0'];
       const overlap = Math.max(1, (F.density * F.size) / 1000); const gain = 1 / Math.sqrt(Math.min(overlap, HAZE_GRAINS * this.quality));
+      const mix = this.smix(h, 'mixS', F.mix, n); const fb = this.smix(h, 'fbS', F.fb, n);
       const dampK = 1 - F.damp * 0.85; const cap = Math.max(4, Math.round(HAZE_GRAINS * Math.min(1, this.quality)));
       const apD = h.apD || (h.apD = [Math.round(0.0113 * sr), Math.round(0.0171 * sr), Math.round(0.0129 * sr), Math.round(0.0197 * sr)].map((d) => Math.min(1199, d)));
       for (let i = 0; i < n; i++) {
-        if (!F.freeze) { const wl = L[i] + h.fbL * F.fb, wr = R[i] + h.fbR * F.fb; h.L[h.w] = Math.tanh(wl); h.R[h.w] = Math.tanh(wr); }
+        if (!F.freeze) { const wl = L[i] + h.fbL * fb, wr = R[i] + h.fbR * fb; h.L[h.w] = Math.tanh(wl); h.R[h.w] = Math.tanh(wr); }
         h.w = h.w + 1 >= N ? 0 : h.w + 1;
         if (--h.next <= 0) {
           h.next = (sr / F.density) * (0.6 + 0.8 * this.rng());
@@ -1901,13 +1914,13 @@ var STRATA_DSP = (function () {
         let wl = h.lpL, wr = h.lpR;
         for (let k = 0; k < 4; k++) { const b = h.ap[k]; const D = apD[k]; let ri = h.apI[k] - D; if (ri < 0) ri += 1200; const dv = b[ri]; const x = k < 2 ? wl : wr; const y = -0.6 * x + dv; b[h.apI[k]] = x + 0.6 * y; h.apI[k] = (h.apI[k] + 1) % 1200; if (k < 2) wl = y; else wr = y; }
         h.fbL = wl + 1e-20; h.fbR = wr;
-        const yl = L[i] * (1 - F.mix) + wl * F.mix * 1.3, yr = R[i] * (1 - F.mix) + wr * F.mix * 1.3;
+        const yl = L[i] * (1 - mix) + wl * mix * 1.3, yr = R[i] * (1 - mix) + wr * mix * 1.3;
         L[i] += (yl - L[i]) * en; R[i] += (yr - R[i]) * en;
       }
     }
     fxChorus(F, L, R, n) {
       const c = this.ch; const en0 = c.en, en = this.ramp(c, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr, N = c.N; const inc = F.rate / sr; const base = 0.012 * sr, dep = F.depth * 0.006 * sr;
+      const sr = this.sr, N = c.N; const inc = F.rate / sr; const mix = this.smix(c, 'mixS', F.mix, n); const base = 0.012 * sr, dep = F.depth * 0.006 * sr;
       for (let i = 0; i < n; i++) {
         c.L[c.w] = L[i]; c.R[c.w] = R[i];
         let ol = 0, or = 0;
@@ -1916,29 +1929,29 @@ var STRATA_DSP = (function () {
           for (let s = 0; s < 2; s++) { let rp = c.w - (base + dep * (s ? -m : m) + k * 0.002 * sr); while (rp < 0) rp += N; const ri = rp | 0, rf = rp - ri, rj = ri + 1 >= N ? 0 : ri + 1; const buf = s ? c.R : c.L; const y = buf[ri] + (buf[rj] - buf[ri]) * rf; if (s) or += y; else ol += y; }
         }
         c.ph += inc; if (c.ph >= 1) c.ph -= 1; c.w = c.w + 1 >= N ? 0 : c.w + 1;
-        const yl = L[i] * (1 - F.mix * 0.5) + (ol / 3) * F.mix, yr = R[i] * (1 - F.mix * 0.5) + (or / 3) * F.mix;
+        const yl = L[i] * (1 - mix * 0.5) + (ol / 3) * mix, yr = R[i] * (1 - mix * 0.5) + (or / 3) * mix;
         L[i] += (yl - L[i]) * en; R[i] += (yr - R[i]) * en;
       }
     }
     fxDelay(F, L, R, n) {
       const d = this.dl; const en0 = d.en, en = this.ramp(d, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr, N = d.N; const k = 1 - Math.exp((-TWO_PI * 700 * Math.pow(2, F.tone * 4)) / sr);
+      const sr = this.sr, N = d.N; const mix = this.smix(d, 'mixS', F.mix, n), fb = this.smix(d, 'fbS', F.fb, n); const k = 1 - Math.exp((-TWO_PI * 700 * Math.pow(2, F.tone * 4)) / sr);
       for (let i = 0; i < n; i++) {
         d.tm += ((F.time * sr) - d.tm) * 0.0005; d.ph += 0.5 / sr; if (d.ph >= 1) d.ph -= 1;
         const t = d.tm + F.wobble * 0.004 * sr * Math.sin(TWO_PI * d.ph);
         let rp = d.w - t; if (rp < 0) rp += N; const ri = rp | 0, rf = rp - ri, rj = ri + 1 >= N ? 0 : ri + 1;
         const yl = d.L[ri] + (d.L[rj] - d.L[ri]) * rf, yr = d.R[ri] + (d.R[rj] - d.R[ri]) * rf;
         d.lpL += k * (yl - d.lpL); d.lpR += k * (yr - d.lpR);
-        d.L[d.w] = Math.tanh(L[i] + F.fb * (0.75 * d.lpL + 0.25 * d.lpR)) + 1e-20; d.R[d.w] = Math.tanh(R[i] + F.fb * (0.75 * d.lpR + 0.25 * d.lpL));
+        d.L[d.w] = Math.tanh(L[i] + fb * (0.75 * d.lpL + 0.25 * d.lpR)) + 1e-20; d.R[d.w] = Math.tanh(R[i] + fb * (0.75 * d.lpR + 0.25 * d.lpL));
         d.w = d.w + 1 >= N ? 0 : d.w + 1;
-        L[i] += d.lpL * F.mix * en; R[i] += d.lpR * F.mix * en;
+        L[i] += d.lpL * mix * en; R[i] += d.lpR * mix * en;
       }
     }
     fxReverb(F, L, R, n) {
       const v = this.rv; const en0 = v.en, en = this.ramp(v, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr; const sc = (0.4 + F.size) * (sr / 48000);
+      const sr = this.sr; const mix = this.smix(v, 'mixS', F.mix, n); const size = this.smix(v, 'sizeS', F.size, n), decay = this.smix(v, 'decS', F.decay, n); const sc = (0.4 + size) * (sr / 48000);
       const lens = v.lens || (v.lens = new Int32Array(8)), gains = v.gains || (v.gains = new Float64Array(8));
-      if (v.lastSize !== F.size || v.lastDecay !== F.decay) { v.lastSize = F.size; v.lastDecay = F.decay; for (let k = 0; k < 8; k++) { lens[k] = Math.min(v.lines[k].length - 2, Math.round(v.base[k] * sc)); gains[k] = Math.pow(10, (-3 * lens[k]) / (F.decay * sr)); } }
+      if (Math.abs(v.lastSize - size) > 1e-4 || Math.abs(v.lastDecay - decay) > 1e-4 || v.lastSize == null) { v.lastSize = size; v.lastDecay = decay; for (let k = 0; k < 8; k++) { lens[k] = Math.min(v.lines[k].length - 2, Math.round(v.base[k] * sc)); gains[k] = Math.pow(10, (-3 * lens[k]) / (decay * sr)); } }
       const dk = 1 - F.damp * 0.8; const x = v.x;
       for (let i = 0; i < n; i++) {
         let inp = (L[i] + R[i]) * 0.3;
@@ -1948,7 +1961,7 @@ var STRATA_DSP = (function () {
         for (let s = 1; s < 8; s <<= 1) for (let a = 0; a < 8; a += s << 1) for (let b = a; b < a + s; b++) { const p = x[b], q = x[b + s]; x[b] = p + q; x[b + s] = p - q; }
         const ol = (x[0] + x[2] + x[4] + x[6]) * 0.2, or = (x[1] + x[3] + x[5] + x[7]) * 0.2;
         for (let k = 0; k < 8; k++) { const line = v.lines[k]; v.lp[k] += dk * (x[k] * 0.35355339 * gains[k] - v.lp[k]); line[v.idx[k]] = v.lp[k] + inp + 1e-20; v.idx[k] = v.idx[k] + 1 >= line.length ? 0 : v.idx[k] + 1; }
-        const yl = L[i] * (1 - F.mix * 0.5) + ol * F.mix, yr = R[i] * (1 - F.mix * 0.5) + or * F.mix;
+        const yl = L[i] * (1 - mix * 0.5) + ol * mix, yr = R[i] * (1 - mix * 0.5) + or * mix;
         L[i] += (yl - L[i]) * en; R[i] += (yr - R[i]) * en;
       }
     }
@@ -1969,8 +1982,6 @@ var STRATA_DSP = (function () {
           // adaptive guard: drop the oldest released voices when overloaded
           if (this.quality < 0.4) { let rel = this.voices.filter((v) => v.active && v.rel && !v.kill); if (rel.length > 2) { rel.sort((a, b) => a.age - b.age); rel[0].kill = true; rel[0].xfT = 0; rel[0].xfStep = 1 / (0.01 * sr); } }
         }
-        const g = cp ? cp.normGain : 1;
-        for (let i = 0; i < m; i++) { busL[i] *= g; busR[i] *= g; }
         if (cp && !this.bypassFx) {
           const F = cp.fx;
           // DC blocker on the bus
@@ -1978,8 +1989,12 @@ var STRATA_DSP = (function () {
           for (let i = 0; i < m; i++) { const yl = busL[i] - dc.xL + 0.9995 * dc.yL; dc.xL = busL[i]; dc.yL = yl; busL[i] = yl; const yr = busR[i] - dc.xR + 0.9995 * dc.yR; dc.xR = busR[i]; dc.yR = yr; busR[i] = yr; }
           this.fxDrift(F.drift, busL, busR, m); this.fxHaze(F.haze, busL, busR, m); this.fxChorus(F.chorus, busL, busR, m); this.fxDelay(F.delay, busL, busR, m); this.fxReverb(F.reverb, busL, busR, m);
           const mg = cp.master; const lim = this.lim; const thr = 0.89;
+          // bus leveler (3:1 above −4.4 dBFS, 10 ms attack, 0.8 s release) catches slow FX build-up before the limiter
+          const lv = this.lev; let bp = 0; for (let i = 0; i < m; i++) { const a = Math.max(Math.abs(busL[i]), Math.abs(busR[i])) * mg; if (a > bp) bp = a; }
+          lv.env += (bp - lv.env) * (1 - Math.exp(-m / ((bp > lv.env ? 0.01 : 0.8) * sr)));
+          const lgT = lv.env > 0.6 ? Math.pow(0.6 / lv.env, 2 / 3) : 1, lg0 = lv.g, lgi = (lgT - lg0) / m; lv.g = lgT; if (1 - lgT > this.maxLevel) this.maxLevel = 1 - lgT;
           for (let i = 0; i < m; i++) {
-            let l = busL[i] * mg, r = busR[i] * mg; const a = Math.max(Math.abs(l), Math.abs(r)); if (a > this.prePeak) this.prePeak = a;
+            const lg = lg0 + lgi * i; let l = busL[i] * mg * lg, r = busR[i] * mg * lg; const a = Math.max(Math.abs(l), Math.abs(r)); if (a > this.prePeak) this.prePeak = a;
             const want = a * lim.g > thr ? thr / a : 1;
             if (want < lim.g) lim.g += (want - lim.g) * 0.5; else lim.g += (1 - lim.g) * 0.00015;
             if (1 - lim.g > this.maxReduction) this.maxReduction = 1 - lim.g;
@@ -2016,8 +2031,8 @@ var STRATA_DSP = (function () {
       this.setPatch(params, Object.assign({}, meta, { normGain: 1 }), 'hard');
       const { L, R } = this.renderChord([48, 55, 64], 0.5, 0, { vel: 0.8 });
       this.measure = false; this.bypassFx = false;
-      let s = 0; const st = Math.round(0.1 * this.sr); for (let i = st; i < L.length; i++) s += L[i] * L[i] + R[i] * R[i];
-      this.reset(1);
+      let s = 0, pk = 0; const st = Math.round(0.1 * this.sr); for (let i = st; i < L.length; i++) { s += L[i] * L[i] + R[i] * R[i]; const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > pk) pk = a; }
+      this.reset(1); this.measPeak = pk;
       return Math.sqrt(s / (2 * (L.length - st)));
     }
   }
@@ -2088,7 +2103,7 @@ const S = {
   factory: [], user: [], lib: [], current: null, entryId: null, hist: C.createHistory(), tags: new Set(),
   m: Prefs.get('m', 0.45), r: Prefs.get('r', 0.2), focus: Prefs.get('focus', C.DEFAULT_FOCUS), budget: Prefs.get('budget', C.CPU_BUDGET),
   preview: Prefs.get('preview', true), extended: Prefs.get('extended', false), histView: 'list', page: 'browse',
-  hold: false, busy: false, ab: false, octave: 3, presetLocks: null, ftSnap: null, ftVals: {}, gainCache: new Map(), modwheel: 0,
+  gen: 0, hold: false, busy: false, ab: false, octave: 3, presetLocks: null, ftSnap: null, ftVals: {}, gainCache: new Map(), modwheel: 0,
   envSel: { ch: 'A', env: 'amp' }, lastSent: null,
 };
 
@@ -2147,7 +2162,7 @@ registerProcessor('strata', StrataProc);`;
 let eng = null;
 onmessage = (e) => { const d = e.data; try {
   if (!eng) eng = new STRATA_DSP.StrataEngine(d.sr || 48000, 1);
-  if (d.type === 'measure') postMessage({ type: 'measured', id: d.id, rms: eng.measureRms(d.params, d.meta) });
+  if (d.type === 'measure') { const rms = eng.measureRms(d.params, d.meta); postMessage({ type: 'measured', id: d.id, rms, peak: eng.measPeak }); }
   else if (d.type === 'render') { eng.reset(d.seed || 7); eng.setPatch(d.params, d.meta, 'hard'); const r = eng.renderChord(d.notes, d.hold, d.tail, { vel: d.vel || 0.8 }); postMessage({ type: 'rendered', id: d.id, L: r.L, R: r.R, maxRed: eng.maxReduction }, [r.L.buffer, r.R.buffer]); }
   else if (d.type === 'ping') postMessage({ type: 'pong', id: d.id });
 } catch (err) { postMessage({ type: 'error', id: d.id, msg: String(err) }); } };`;
@@ -2166,7 +2181,7 @@ onmessage = (e) => { const d = e.data; try {
   async measure(patch) {
     if (!this.worker) return C.TARGET_RMS; // fallback: no measurement, the limiter protects the output
     const d = await this.call({ type: 'measure', params: patch.params, meta: patch.meta });
-    return d.rms;
+    return { rms: d.rms, peak: d.peak };
   },
   onMsg(d) {
     if (d.type === 'stats') { this.stats = d; updateMeters(); }
@@ -2197,20 +2212,22 @@ function rebuildLib() { S.lib = S.factory.concat(S.user); }
 function targets() { return C.filterLibrary(S.lib, [...S.tags], S.current ? S.current.id : null); }
 async function ensureGain(p) {
   if (S.gainCache.has(p.id + ':' + C.hashString(JSON.stringify(p.params)))) { p.meta.normGain = S.gainCache.get(p.id + ':' + C.hashString(JSON.stringify(p.params))); return; }
-  try { const rms = await Audio.measure(p); if (rms > C.SILENT_RMS) p.meta.normGain = +C.clamp(C.TARGET_RMS / rms, 1 / 16, 16).toPrecision(5); } catch (e) { /* keep stored gain */ }
+  try { const { rms, g } = C.gainFor(await Audio.measure(p)); if (rms > C.SILENT_RMS) p.meta.normGain = +C.clamp(g, 1 / 16, 16).toPrecision(5); } catch (e) { /* keep stored gain */ }
   S.gainCache.set(p.id + ':' + C.hashString(JSON.stringify(p.params)), p.meta.normGain);
 }
 async function loadPreset(p, opts) {
   opts = opts || {};
-  const patch = C.normalizePatch(C.deepClone(p));
+  const gen = ++S.gen;
+  const patch = C.safetyPass(C.normalizePatch(C.deepClone(p)), {}, S.budget); // SPEC §4: every loaded/imported patch passes the safety pass
   if (Audio.ready) await ensureGain(patch);
+  if (gen !== S.gen) return; // a later load or mutation superseded this one
   S.current = patch; S.entryId = null; S.presetLocks = C.deepClone(patch.locks);
   resetFineTuning(); sendPatch(S.current, 'xfade'); renderAll();
   if (opts.preview && S.preview && heldNotes().length === 0) previewChord();
 }
 function loadEntry(id) {
   const e = S.hist.entries[id]; if (!e) return;
-  S.current = C.deepClone(e.patch); S.entryId = id;
+  S.gen++; S.current = C.deepClone(e.patch); S.entryId = id;
   resetFineTuning(); sendPatch(S.current, 'xfade'); renderAll();
 }
 let previewTimer = null;
@@ -2244,17 +2261,19 @@ async function doMutate(opts) {
   }
   const module = opts.retry ? entry.module : opts.module || null;
   const parentPatch = parentEntry.patch;
-  const locked = module ? C.onlyModuleUnlocked(module) : C.lockedSetOf(parentPatch);
-  const layers = module ? { env: true, lfo: false, macro: false } : parentPatch.layers;
+  const locked = module ? C.onlyModuleUnlocked(module) : C.lockedSetOf(S.current);
+  const layers = module ? { env: true, lfo: false, macro: false } : C.deepClone(S.current.layers);
   const seed = randomSeed();
-  S.busy = true; updateButtons();
+  S.busy = true; updateButtons(); const gen = ++S.gen;
   const t0 = performance.now();
   let res = null;
   try { res = await C.safeMutate(parentPatch, T, S.m, S.r, { locked, layers }, seed, { focus: S.focus, budget: S.budget }, (p) => Audio.measure(p)); }
   catch (err) { console.error(err); }
   S.busy = false;
+  if (gen !== S.gen || !S.hist.entries[parentEntry.id] || (opts.retry && !S.hist.entries[entry.id])) { updateButtons(); return; } // superseded by a load, history edit or clear
   if (!res) { toast('Mutation came out silent — try again or change tags.', true); updateButtons(); return; }
   const prov = { kind: module ? 'module' : 'mutate', seed: res.report.seed, m: S.m, r: S.r, focus: S.focus, tags: [...S.tags], targetIds: res.report.targetIds, targetsHash: C.targetsHash(T), primaryId: res.report.primaryId, locks: { locked, layers }, module };
+  res.child.locks = C.deepClone(S.current.locks); res.child.layers = C.deepClone(S.current.layers);
   const e2 = opts.retry ? C.histRetry(S.hist, entry.id, res.child, prov) : C.histAddChild(S.hist, parentEntry.id, res.child, prov);
   persistEntry(e2);
   S.current = C.deepClone(e2.patch); S.entryId = e2.id;
@@ -2268,9 +2287,12 @@ function setDirInfo(t) { $('#dirInfo').textContent = t; }
 // ---------- history persistence ----------
 let persistTimers = new Map();
 function persistEntry(e) { clearTimeout(persistTimers.get(e.id)); persistTimers.set(e.id, setTimeout(() => Store.put('history', C.deepClone(e)), 200)); }
-function markEdited() {
+function markEdited(o) {
+  o = o || {};
+  if (!o.fine && !o.locksOnly && S.ftSnap) { const had = Object.values(S.ftVals).some((v) => v); resetFineTuning(); if (had) renderFine(); } // rebase Fine Tuning on the edited patch
+  else if (o.locksOnly && S.ftSnap) { S.ftSnap.locks = C.deepClone(S.current.locks); S.ftSnap.layers = C.deepClone(S.current.layers); }
   if (!S.entryId) return;
-  const e = S.hist.entries[S.entryId]; e.patch = C.deepClone(S.current); if (e.kind !== 'load') e.edited = true; persistEntry(e);
+  const e = S.hist.entries[S.entryId]; e.patch = C.deepClone(S.current); if (e.kind !== 'load' && !o.locksOnly) e.edited = true; persistEntry(e);
 }
 function editCurrent(fn, structuralHint) {
   fn(S.current);
@@ -2283,7 +2305,7 @@ function applyFine() {
   let p = C.deepClone(S.ftSnap);
   for (const ft of C.FINE_TUNING) { const k = S.ftVals[ft.key] || 0; if (k) p = C.applyFineTune(p, S.ftSnap, ft.key, k); }
   p.name = S.current.name; p.locks = S.current.locks; p.layers = S.current.layers;
-  S.current = p; markEdited(); sendPatch(S.current); updateHeader();
+  S.current = p; markEdited({ fine: true }); sendPatch(S.current); updateHeader();
 }
 
 // ---------- notes ----------
@@ -2417,7 +2439,7 @@ function renderLockGrid() {
   const cell = (mod, label) => {
     const st = lockState(mod);
     return h('button', { class: 'cell ' + st, 'aria-label': mod + ' ' + (st === 'lit' ? 'mutable' : st === 'dim' ? 'locked' : 'inactive'), 'aria-pressed': st === 'dim', disabled: st === 'gray' && false,
-      onclick: () => { if (st === 'gray') return; S.current.locks[mod] = !S.current.locks[mod]; markEdited(); renderLockGrid(); if (S.page === 'patch') renderPatchPage(); },
+      onclick: () => { if (st === 'gray') return; S.current.locks[mod] = !S.current.locks[mod]; markEdited({ locksOnly: true }); renderLockGrid(); if (S.page === 'patch') renderPatchPage(); },
       oncontextmenu: (e) => { e.preventDefault(); moduleMenu(e, mod); } }, label);
   };
   for (const c of C.CHANNELS) { g.append(h('span', { class: 'lbl' }, c)); for (const m of C.CH_MODULES) { const mod = 'ch' + c + '.' + m; g.append(cell(mod, moduleShort(mod))); } }
@@ -2436,7 +2458,7 @@ function moduleMenu(e, mod) {
   showMenu(e.clientX, e.clientY, [
     ['Mutate Module', () => doMutate({ module: mod }), !canMutate() || lockState(mod) === 'gray'],
     ['Retry Module', () => doMutate({ retry: true }), !canR],
-    [S.current.locks[mod] ? 'Unlock' : 'Lock', () => { S.current.locks[mod] = !S.current.locks[mod]; markEdited(); renderAll(); }, lockState(mod) === 'gray'],
+    [S.current.locks[mod] ? 'Unlock' : 'Lock', () => { S.current.locks[mod] = !S.current.locks[mod]; markEdited({ locksOnly: true }); renderAll(); }, lockState(mod) === 'gray'],
   ]);
 }
 function renderFine() {
@@ -2455,9 +2477,9 @@ function renderHistory() {
   if (S.histView === 'tree') { body.append(renderTree(list)); return; }
   const wrap = h('div', { class: 'hist-list' });
   for (const e of list) {
-    wrap.append(h('div', { class: 'hrow' + (e.id === S.entryId ? ' current' : ''), onclick: () => loadEntry(e.id), oncontextmenu: (ev) => { ev.preventDefault(); entryMenu(ev, e); }, title: 'Right-click for actions' },
+    wrap.append(h('div', { class: 'hrow' + (e.id === S.entryId ? ' current' : ''), tabindex: 0, role: 'button', 'aria-label': e.name, onclick: () => loadEntry(e.id), onkeydown: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); loadEntry(e.id); } else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) { ev.preventDefault(); const r = ev.currentTarget.getBoundingClientRect(); entryMenu({ clientX: r.left + 40, clientY: r.bottom, preventDefault() {} }, e); } }, oncontextmenu: (ev) => { ev.preventDefault(); entryMenu(ev, e); }, title: 'Right-click for actions' },
       h('button', { class: 'star' + (e.starred ? ' on' : ''), 'aria-label': e.starred ? 'Unstar' : 'Star', onclick: (ev) => { ev.stopPropagation(); toggleStar(e.id); } }, e.starred ? '★' : '☆'),
-      h('span', null, e.name, e.edited ? h('span', { class: 'ed' }, ' · edited') : '', e.targetsHash != null && e.targetsHash !== C.targetsHash(S.lib.filter((p) => e.targetIds.includes(p.id))) ? h('span', { class: 'ed', title: 'The library changed since this mutation; re-running it would differ' }, ' · not reproducible') : ''),
+      h('span', null, e.name, e.edited ? h('span', { class: 'ed' }, ' · edited') : '', e.targetsHash != null && e.targetsHash !== C.targetsHash(S.lib.filter((p) => e.targetIds.includes(p.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) ? h('span', { class: 'ed', title: 'The library changed since this mutation; re-running it would differ' }, ' · not reproducible') : ''),
       h('span', { class: 'meta' }, e.kind === 'load' ? 'loaded' : (e.module ? e.module.replace('.', ' ') + ' · ' : '') + 'm' + Math.round(e.m * 100) + ' r' + Math.round(e.r * 100))));
   }
   body.append(wrap);
@@ -2505,7 +2527,7 @@ function moduleCard(mod) {
   const title = MODULE_TITLES[mod.split('.')[1]];
   const card = h('div', { class: 'card' + (st === 'gray' ? ' gray' : '') + (st === 'dim' ? ' locked' : ''), oncontextmenu: (e) => { e.preventDefault(); moduleMenu(e, mod); } });
   card.append(h('h3', null, title, h('span', { class: 'sp' }),
-    h('button', { class: 'ghost', title: st === 'dim' ? 'Locked: excluded from mutation' : 'Mutable: click to lock', 'aria-pressed': st === 'dim', disabled: st === 'gray', onclick: () => { S.current.locks[mod] = !S.current.locks[mod]; markEdited(); renderPatchPage(); } }, st === 'dim' ? '🔒' : '○'),
+    h('button', { class: 'ghost', title: st === 'dim' ? 'Locked: excluded from mutation' : 'Mutable: click to lock', 'aria-pressed': st === 'dim', disabled: st === 'gray', onclick: () => { S.current.locks[mod] = !S.current.locks[mod]; markEdited({ locksOnly: true }); renderPatchPage(); } }, st === 'dim' ? '🔒' : '○'),
     h('button', { class: 'ghost', 'aria-label': 'Module menu', onclick: (e) => moduleMenu(e, mod) }, '⋯')));
   const row = h('div', { class: 'ctl-row' });
   const sw = C.switchOf(mod);
@@ -2533,7 +2555,7 @@ function renderModPage() {
     h('select', { 'aria-label': 'Envelope', onchange: (e) => { S.envSel.env = e.target.value; renderModPage(); } }, [['amp', 'Amp'], ['filter', 'Filter'], ['mod', 'Mod (free)']].map(([v, t]) => h('option', { value: v, selected: v === en }, t))),
     h('select', { 'aria-label': 'Loop mode', onchange: (e) => editEnv((c) => { c.mode = e.target.value; if (c.mode !== 'off' && c.loop < 0) c.loop = Math.max(0, c.sus - 1); if (c.mode === 'off') c.loop = -1; }) }, [['off', 'no loop'], ['fwd', 'loop: forward'], ['ping', 'loop: ping-pong']].map(([v, t]) => h('option', { value: v, selected: S.current.params[id].mode === v }, t)))));
   const cv = h('canvas', { id: 'envCanvas', 'aria-label': 'Envelope editor' }); envCard.append(cv);
-  envCard.append(h('div', { class: 'muted', style: 'font-size:11px;margin-top:4px' }, 'Drag points · double-click to add or remove · right-click a point to set sustain · Shift+click a point to set loop start (before sustain)'));
+  envCard.append(h('div', { class: 'muted', style: 'font-size:11px;margin-top:4px' }, 'Drag points · double-click to add or remove · right-click a point to set sustain · Shift+click a point to set loop start (before sustain) · Keys: ←/→ select, ↑/↓ level, Shift+←/→ time, Enter sustain, Delete remove'));
   if (en === 'mod') envCard.append(h('div', { class: 'ctl-row', style: 'margin-top:6px' }, paramControl('ch' + ch + '.env.modTarget'), paramControl('ch' + ch + '.env.modAmt')));
   w.append(envCard);
   setupEnvEditor(cv, id);
@@ -2575,6 +2597,7 @@ function setupEnvEditor(cv, id) {
       if (i === 0) g.moveTo(x, y); else { const [px, py] = toXY(t[i - 1], c.pts[i - 1][1]); for (let k = 1; k <= 16; k++) { const f = k / 16; const cc = c.pts[i][2]; const sh = cc > 0.001 ? 1 - Math.pow(1 - f, 1 + 3 * cc) : cc < -0.001 ? Math.pow(f, 1 - 3 * cc) : f; g.lineTo(px + (x - px) * f, py + (y - py) * sh); } }
     }
     g.stroke();
+    { const si = C.clamp(S.envPt || 0, 0, c.pts.length - 1); const [x, y] = toXY(t[si], c.pts[si][1]); g.strokeStyle = '#9479ff'; g.lineWidth = 1.5 * dpr; g.beginPath(); g.arc(x, y, 9 * dpr, 0, Math.PI * 2); g.stroke(); }
     for (let i = 0; i < c.pts.length; i++) { const [x, y] = toXY(t[i], c.pts[i][1]); g.fillStyle = i === c.sus ? '#3fc6b0' : i === c.loop ? '#f0b44c' : '#e8e6ef'; g.beginPath(); g.arc(x, y, (i === c.sus ? 6 : 4.5) * dpr, 0, Math.PI * 2); g.fill(); }
     g.fillStyle = '#8d8999'; g.font = 10 * dpr + 'px system-ui'; g.fillText('S = sustain (teal), L = loop start (amber) · ' + total().toFixed(1) + ' s', 14 * dpr, 14 * dpr);
   }
@@ -2583,17 +2606,32 @@ function setupEnvEditor(cv, id) {
   cv.addEventListener('pointerdown', (e) => {
     const { i } = hit(e); if (i < 0 || e.button !== 0) return;
     if (e.shiftKey) { editEnv((c) => { if (i < c.sus) { c.loop = i; if (c.mode === 'off') c.mode = 'fwd'; } }); return; }
-    drag = { i, tot: total() }; cv.setPointerCapture(e.pointerId);
+    drag = { i, tot: total(), moved: false }; S.envPt = i; cv.setPointerCapture(e.pointerId); draw();
   });
   cv.addEventListener('pointermove', (e) => {
     if (!drag) return; const r = cv.getBoundingClientRect(); const x = (e.clientX - r.left) * dpr, y = (e.clientY - r.top) * dpr;
     const c = curve(); const t = C.curveTimes(c); const i = drag.i;
     const lvl = C.clamp((cv.height - 12 * dpr - y) / (cv.height - 24 * dpr), 0, 1); const tm = ((x - 12 * dpr) / (cv.width - 24 * dpr)) * drag.tot;
-    c.pts[i][1] = +lvl.toFixed(4);
+    drag.moved = true; c.pts[i][1] = +lvl.toFixed(4);
     if (i > 0) { const prev = t[i - 1]; c.pts[i][0] = +C.clamp(tm - prev, 0.005, 30).toFixed(4); }
     draw();
   });
-  const end = () => { if (!drag) return; drag = null; editEnv(() => {}); };
+  const end = () => { if (!drag) return; const moved = drag.moved; drag = null; if (moved) editEnv(() => {}); };
+  // keyboard: ←/→ select a point, ↑/↓ level, Shift+←/→ time, Delete removes, Enter sets sustain
+  cv.tabIndex = 0;
+  cv.addEventListener('keydown', (e) => {
+    const c = curve(); let i = C.clamp(S.envPt || 0, 0, c.pts.length - 1); const k = e.key; const big = e.altKey ? 0.1 : 0.02;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Delete', 'Backspace', 'Enter'].includes(k)) return;
+    e.preventDefault(); e.stopPropagation();
+    if ((k === 'ArrowLeft' || k === 'ArrowRight') && !e.shiftKey) { S.envPt = C.clamp(i + (k === 'ArrowRight' ? 1 : -1), 0, c.pts.length - 1); draw(); return; }
+    editEnv((c2) => {
+      if (k === 'ArrowUp' || k === 'ArrowDown') c2.pts[i][1] = +C.clamp(c2.pts[i][1] + (k === 'ArrowUp' ? big : -big), 0, 1).toFixed(4);
+      else if (k === 'ArrowLeft' || k === 'ArrowRight') { if (i > 0) c2.pts[i][0] = +C.clamp(c2.pts[i][0] * (k === 'ArrowRight' ? 1.1 : 1 / 1.1), 0.005, 30).toFixed(4); }
+      else if (k === 'Enter') { c2.sus = i; if (c2.loop >= i) c2.loop = -1; }
+      else if (i > 0 && i !== c2.sus && c2.pts.length > 3) { c2.pts.splice(i, 1); if (i < c2.sus) c2.sus--; if (c2.loop >= i) c2.loop = Math.max(-1, c2.loop - 1); S.envPt = i - 1; }
+    });
+    const nc = document.getElementById('envCanvas'); if (nc) nc.focus();
+  });
   cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
   cv.addEventListener('dblclick', (e) => {
     const { i, x, y } = hit(e);
@@ -2620,11 +2658,11 @@ function buildKeyboard() {
   const ww = 100 / whites.length;
   whites.forEach((n, i) => kb.append(h('div', { class: 'wk', 'data-n': n, style: `left:${i * ww}%;width:${ww}%` }, n % 12 === 0 ? h('span', null, noteName(n)) : null)));
   for (let n = KB_LOW; n < KB_LOW + KB_KEYS; n++) if ([1, 3, 6, 8, 10].includes(n % 12)) { const wi = whites.indexOf(n - 1); kb.append(h('div', { class: 'bk', 'data-n': n, style: `left:${(wi + 0.68) * ww}%;width:${ww * 0.64}%` })); }
-  let cur = null;
+  let cur = null, pendingDown = false;
   const velOf = (e, el) => { const r = el.getBoundingClientRect(); return C.clamp(0.35 + 0.65 * ((e.clientY - r.top) / r.height), 0.2, 1); };
-  kb.addEventListener('pointerdown', (e) => { const el = e.target.closest('[data-n]'); if (!el) return; kb.setPointerCapture(e.pointerId); startAudio().then(() => { cur = +el.dataset.n; physOn(cur, velOf(e, el), 'mouse'); }); });
+  kb.addEventListener('pointerdown', (e) => { const el = e.target.closest('[data-n]'); if (!el) return; kb.setPointerCapture(e.pointerId); const n0 = +el.dataset.n, v0 = velOf(e, el); pendingDown = true; startAudio().then(() => { if (!pendingDown) { physOn(n0, v0, 'mouse'); physOff(n0, 'mouse'); return; } pendingDown = false; cur = n0; physOn(cur, v0, 'mouse'); }); });
   kb.addEventListener('pointermove', (e) => { if (cur == null) return; const el = document.elementFromPoint(e.clientX, e.clientY); const n = el && el.closest && el.closest('[data-n]') ? +el.closest('[data-n]').dataset.n : null; if (n != null && n !== cur) { physOff(cur, 'mouse'); cur = n; physOn(cur, velOf(e, el.closest('[data-n]')), 'mouse'); } });
-  const up = () => { if (cur != null) { physOff(cur, 'mouse'); cur = null; } };
+  const up = () => { pendingDown = false; if (cur != null) { physOff(cur, 'mouse'); cur = null; } };
   kb.addEventListener('pointerup', up); kb.addEventListener('pointercancel', up);
 }
 function paintKey(n, on) { const el = $('#keyboard [data-n="' + n + '"]'); if (el) el.classList.toggle('down', on); }
@@ -2644,7 +2682,7 @@ function onKeyDown(e) {
     case ']': histStep(1); break;
     case 'z': setOctave(S.octave - 1); break;
     case 'x': setOctave(S.octave + 1); break;
-    case ' ': setHold(!S.hold); e.preventDefault(); break;
+    case ' ': { const t = e.target; if (t && t !== document.body && (t.tagName === 'BUTTON' || t.tagName === 'INPUT' || t.getAttribute('role') === 'button')) return; setHold(!S.hold); e.preventDefault(); break; }
     case 'b': abStart(); break;
     case 'Escape': hideMenu(); break;
     default: return;
@@ -2652,7 +2690,7 @@ function onKeyDown(e) {
 }
 function onKeyUp(e) {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  if (qwDown.has(k)) { physOff(qwDown.get(k), 'qw'); qwDown.delete(k); }
+  if (qwDown.has(k)) { const n = qwDown.get(k); qwDown.delete(k); if (Audio.ready) physOff(n, 'qw'); else startAudio().then(() => physOff(n, 'qw')); }
   if (k === 'b') abEnd();
 }
 function histStep(dir) {
@@ -2741,14 +2779,14 @@ function exportLineage(id) { const lin = C.histLineage(S.hist, id || S.entryId);
 async function importFile(file) {
   try {
     const data = JSON.parse(await file.text());
-    const addPreset = async (raw) => { const p = C.normalizePatch(raw); p.id = 'u' + randomSeed().toString(36); p.factory = false; S.user.push(p); await Store.put('presets', p); return p; };
+    const addPreset = async (raw) => { const p = C.safetyPass(C.normalizePatch(raw), {}, S.budget); p.id = 'u' + randomSeed().toString(36); p.factory = false; S.user.push(p); await Store.put('presets', p); return p; };
     if (data.type === 'strata-preset' || data.params) { const p = await addPreset(data.preset || data); rebuildLib(); loadPreset(p); toast('Imported “' + p.name + '”'); }
     else if (data.type === 'strata-bank') { for (const r of data.presets || []) await addPreset(r); rebuildLib(); renderAll(); toast('Imported ' + (data.presets || []).length + ' presets'); }
     else if (data.type === 'strata-lineage') {
       const map = {}; let last = null;
-      for (const raw of data.entries || []) { const par = raw.parentId && map[raw.parentId] ? map[raw.parentId] : null; const patch = C.normalizePatch(raw.patch);
+      for (const raw of data.entries || []) { const par = raw.parentId && map[raw.parentId] ? map[raw.parentId] : null; const patch = C.safetyPass(C.normalizePatch(raw.patch), {}, S.budget);
         const e = par ? C.histAddChild(S.hist, par.id, patch, raw) : C.histAddRoot(S.hist, Object.assign(patch, { name: raw.name }));
-        e.name = raw.name; e.patch.name = raw.name; e.starred = !!raw.starred; map[raw.id] = e; persistEntry(e); last = e; }
+        e.name = raw.name; e.patch.name = raw.name; e.starred = !!raw.starred; e.edited = !!raw.edited; if (typeof raw.base === 'string') { e.base = raw.base; e.rank = raw.rank | 0; e.n = raw.n | 0; } if (raw.presetLocks) e.presetLocks = raw.presetLocks; map[raw.id] = e; persistEntry(e); last = e; }
       if (last) loadEntry(last.id); toast('Imported lineage (' + (data.entries || []).length + ' entries)');
     } else throw new Error('unknown file');
   } catch (err) { toast('Import failed: ' + err.message, true); }
@@ -2828,8 +2866,8 @@ function wire() {
   $('#saveBtn').addEventListener('click', saveUserPreset);
   $('#histViewBtn').addEventListener('click', () => { S.histView = S.histView === 'list' ? 'tree' : 'list'; renderHistory(); });
   $('#clearHist').addEventListener('click', clearHistoryDialog);
-  $('#resetLocks').addEventListener('click', () => { let src = S.presetLocks; if (S.entryId) { const lin = C.histLineage(S.hist, S.entryId); if (lin.length) src = lin[0].patch.locks; } if (src) { S.current.locks = C.deepClone(src); markEdited(); renderAll(); toast('Locks reset to the preset’s stored locks'); } });
-  $$('.layer-toggles button').forEach((b) => b.addEventListener('click', () => { S.current.layers[b.dataset.layer] = !S.current.layers[b.dataset.layer]; markEdited(); renderLockGrid(); }));
+  $('#resetLocks').addEventListener('click', () => { let src = S.presetLocks; if (S.entryId) { const lin = C.histLineage(S.hist, S.entryId); if (lin.length && lin[0].presetLocks) src = lin[0].presetLocks; } if (src) { S.current.locks = C.deepClone(src); markEdited({ locksOnly: true }); renderAll(); toast('Locks reset to the preset’s stored locks'); } });
+  $$('.layer-toggles button').forEach((b) => b.addEventListener('click', () => { S.current.layers[b.dataset.layer] = !S.current.layers[b.dataset.layer]; markEdited({ locksOnly: true }); renderLockGrid(); }));
   $('#settingsBtn').addEventListener('click', settingsDialog);
   $('#patchName').addEventListener('change', (e) => { const n = e.target.value.trim(); if (!n) return; if (S.entryId) { C.histRename(S.hist, S.entryId, n); persistEntry(S.hist.entries[S.entryId]); } S.current.name = n; renderAll(); });
   $('#octDown').addEventListener('click', () => setOctave(S.octave - 1)); $('#octUp').addEventListener('click', () => setOctave(S.octave + 1));

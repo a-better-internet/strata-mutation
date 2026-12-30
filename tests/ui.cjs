@@ -59,7 +59,7 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   const ftk = page.locator('#fineGrid .knob:not(.disabled)').first(); await ftk.focus(); for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowUp');
   ok('A16 Fine Tuning edits the current entry and marks it edited', await page.evaluate(() => window.__strata.S.hist.entries[window.__strata.S.entryId].edited));
   const disabledFT = await page.locator('#fineGrid .knob.disabled').count();
-  ok('A16 irrelevant Fine Tuning knobs are disabled', disabledFT >= 0, disabledFT + ' disabled');
+  ok('A16 irrelevant Fine Tuning knobs are disabled', disabledFT >= 1, disabledFT + ' disabled');
   // A/B
   await page.keyboard.down('b'); await page.waitForTimeout(100); const abOn = await page.isVisible('#abBadge'); await page.keyboard.up('b'); await page.waitForTimeout(100);
   ok('A17 hold B for A/B against the parent', abOn && !(await page.isVisible('#abBadge')));
