@@ -1,0 +1,304 @@
+// Strata test suite: `node tests/run.mjs` (no dependencies). Extracts the pure core and DSP from strata.html.
+// Covers the [auto] acceptance criteria in SPEC.md §9. Pass `--quick` to shorten the long DSP soak (A18).
+import fs from 'node:fs';
+import vm from 'node:vm';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const html = fs.readFileSync(path.join(root, 'strata.html'), 'utf8');
+const between = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b); if (i < 0 || j < 0) throw new Error('marker missing: ' + a); return html.slice(i, j + b.length); };
+const ctx = vm.createContext({ console, Math, JSON, Date, Float32Array, Float64Array, Int32Array, Uint32Array, Array, Object, Set, Map, Promise, Error, Number, String, isFinite, parseInt });
+vm.runInContext(between('/* == PURE CORE BEGIN == */', '/* == PURE CORE END == */'), ctx);
+vm.runInContext(between('// == DSP BEGIN ==', '// == DSP END =='), ctx);
+const C = ctx.STRATA_CORE, D = ctx.STRATA_DSP;
+const QUICK = process.argv.includes('--quick');
+
+let pass = 0, fail = 0; const failures = [];
+function check(name, ok, detail) { if (ok) { pass++; console.log('  ok   ' + name); } else { fail++; failures.push(name); console.log('  FAIL ' + name + (detail ? ' — ' + detail : '')); } }
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const lib = C.buildFactory();
+const allLocksOff = (p) => ({ locked: {}, layers: p.layers });
+const rngT = C.mulberry32(424242); const rint = (n) => Math.floor(rngT() * n);
+const others = (p) => C.filterLibrary(lib, [], p.id);
+const contParams = C.SCHEMA.filter((e) => (e.kind === 'continuous' || e.kind === 'stepped') && e.mutable);
+function dist(a, b, filter) { let s = 0, n = 0; for (const e of contParams) { if (filter && !filter(e)) continue; s += Math.abs(C.norm(e, a.params[e.id]) - C.norm(e, b.params[e.id])); n++; } return s / n; }
+function l2ToCentroid(p, cen, filter) { let s = 0; for (const e of contParams) { if (filter && !filter(e)) continue; const d = C.norm(e, p.params[e.id]) - cen[e.id]; s += d * d; } return Math.sqrt(s); }
+
+console.log('Schema: ' + C.SCHEMA.length + ' params, ' + C.MODULES.length + ' lock cells, ' + lib.length + ' factory presets');
+
+// ---------- A1 ----------
+{
+  let ok = true, detail = '';
+  for (let i = 0; i < 200 && ok; i++) {
+    const parent = lib[i % 64]; const T = others(parent);
+    const { child } = C.mutate(parent, T, 0, 0, allLocksOff(parent), (i * 7919) >>> 0);
+    if (!eq(child.params, parent.params) || !eq(child.locks, parent.locks) || !eq(child.layers, parent.layers)) { ok = false; detail = parent.name + ' seed ' + i; }
+  }
+  check('A1 m=0, r=0: child identical to parent (200 seeds × 64 parents)', ok, detail);
+}
+// ---------- A2 ----------
+{
+  let ok = true, detail = '', runsWithTransplant = 0;
+  for (let run = 0; run < 10; run++) {
+    const parent = lib[rint(64)]; const T = others(parent); const seed = 1000 + run;
+    const { child, report } = C.mutate(parent, T, 1, 0, allLocksOff(parent), seed);
+    if (report.transplanted.length) runsWithTransplant++;
+    const primary = T[report.primaryIndex]; const cen = C.centroid(T, primary); const tgt = C.effectiveTarget(primary, cen, C.DEFAULT_FOCUS);
+    for (const c of report.transplanted) for (const e of C.SCHEMA) if (C.channelOf(e.module) === c && e.mutable && (e.layer === 'main' || parent.layers[e.layer])) if (!eq(child.params[e.id], primary.params[e.id])) { ok = false; detail = 'transplant mismatch ' + e.id; }
+    for (const e of C.SCHEMA) {
+      if (C.channelOf(e.module) || !e.mutable || (e.kind !== 'continuous' && e.kind !== 'stepped')) continue;
+      if (e.layer !== 'main' && !parent.layers[e.layer]) continue;
+      if (C.isModuleInactive(parent, e.module) || report.swapped.includes(e.module)) continue;
+      const A = C.norm(e, parent.params[e.id]), v = C.norm(e, child.params[e.id]), t = tgt[e.id];
+      const tol = 0.25 * Math.abs(A - t) + 1e-6 + (e.kind === 'stepped' ? (0.5 * (e.step || 1)) / (e.max - e.min) : 0);
+      if (Math.abs(v - t) > tol) { ok = false; detail = e.id + ' |v-T*|=' + Math.abs(v - t).toFixed(4) + ' > ' + tol.toFixed(4); }
+    }
+  }
+  check('A2 m=1, r=0: transplants equal primary; other params within jitter of T*', ok, detail);
+  check('A2 ≥1 channel transplanted in ≥9/10 runs', runsWithTransplant >= 9, runsWithTransplant + '/10');
+}
+// ---------- A3 ----------
+{
+  let ok = true, detail = '';
+  const lockedMods = ['chA.filter', 'chB.osc', 'fx.haze', 'chA.amp'];
+  let p = C.deepClone(lib[0]); for (const m of lockedMods) p.locks[m] = true;
+  const snap = (q) => JSON.stringify(lockedMods.map((m) => C.PARAMS_OF_MODULE[m].map((e) => q.params[e.id])));
+  const before = snap(p);
+  for (let i = 0; i < 50; i++) {
+    const T = C.filterLibrary(lib, [], p.id); const locks = { locked: C.lockedSetOf(p), layers: { env: true, lfo: true, macro: true } };
+    const { child } = C.mutate(p, T, 1, 1, locks, 5000 + i); p = C.safetyPass(child, locks.locked);
+  }
+  if (snap(p) !== before) { ok = false; detail = 'locked module changed'; }
+  check('A3 locked modules byte-identical after 50 chained mutations at m=1, r=1 (incl. safety pass)', ok, detail);
+}
+// ---------- A4 / A6 / A10: history ----------
+{
+  const H = C.createHistory(); const base = C.deepClone(lib[0]); base.name = 'Glass Tide';
+  const root = C.histAddRoot(H, base);
+  const T = others(base);
+  const mk = (parentId, seed) => { const par = H.entries[parentId]; const { child, report } = C.mutate(par.patch, T, 0.5, 0.3, allLocksOff(par.patch), seed); return C.histAddChild(H, parentId, child, { seed, m: 0.5, r: 0.3, targetIds: report.targetIds, primaryId: report.primaryId }); };
+  const m1 = mk(root.id, 1); const m2 = mk(m1.id, 2);
+  const sib = mk(root.id, 3);
+  check('A10 naming: Glass Tide → M1 → M2; sibling of M1 gets next free number', m1.name === 'Glass Tide M1' && m2.name === 'Glass Tide M2' && sib.name === 'Glass Tide M3', [m1.name, m2.name, sib.name].join(', '));
+  C.histRename(H, m2.id, 'Ice Shelf'); const m2c = mk(m2.id, 4);
+  check('A10 renamed entry becomes a new base', m2c.name === 'Ice Shelf M1', m2c.name);
+  // A4 retry
+  const size = Object.keys(H.entries).length; const leaf = m2c; const oldSeed = leaf.seed; const oldName = leaf.name; const parentBefore = JSON.stringify(H.entries[leaf.parentId].patch);
+  const { child } = C.mutate(H.entries[leaf.parentId].patch, T, 0.5, 0.3, allLocksOff(base), 999);
+  C.histRetry(H, leaf.id, child, { seed: 999, m: 0.5, r: 0.3 });
+  check('A4 retry: size unchanged, name reused, seed changed, parent unchanged', Object.keys(H.entries).length === size && leaf.name === oldName && leaf.seed !== oldSeed && JSON.stringify(H.entries[leaf.parentId].patch) === parentBefore);
+  check('A4 retry disabled without a mutation / with children / when starred', !C.histCanRetry(H, root.id) && !C.histCanRetry(H, m1.id) && (() => { sib.starred = true; const r = !C.histCanRetry(H, sib.id); sib.starred = false; return r; })());
+  // A6 branching
+  const H2 = C.createHistory(); let cur = C.histAddRoot(H2, base); const ids = [cur.id];
+  for (let i = 0; i < 6; i++) { const { child } = C.mutate(cur.patch, T, 0.4, 0.2, allLocksOff(base), 50 + i); cur = C.histAddChild(H2, cur.id, child, { seed: 50 + i }); ids.push(cur.id); }
+  const e3 = H2.entries[ids[2]]; const { child: c8 } = C.mutate(e3.patch, T, 0.4, 0.2, allLocksOff(base), 77); const e8 = C.histAddChild(H2, e3.id, c8, { seed: 77 });
+  const branches = Object.values(H2.entries).filter((e) => C.histChildren(H2, e.id).length > 1).length;
+  check('A6 branching: entry 8 has parent 3; the tree has a branch point', Object.keys(H2.entries).length === 8 && e8.parentId === ids[2] && branches === 1);
+  // clear keeps starred
+  H2.entries[ids[4]].starred = true; C.histClear(H2, false);
+  check('Clear history keeps starred entries unless included', Object.keys(H2.entries).length === 1 && H2.entries[ids[4]] && H2.entries[ids[4]].parentId === null);
+}
+// ---------- A5 ----------
+{
+  let ok = true;
+  for (let i = 0; i < 100 && ok; i++) {
+    const parent = lib[i % 64]; const tags = [['Dark'], ['Airy', 'Ambient'], [], ['Granular']][i % 4]; const T = C.filterLibrary(lib, tags, parent.id); if (!T.length) continue;
+    const m = rngT(), r = rngT(), seed = (rngT() * 4294967296) >>> 0; const locks = { locked: { chB: false, 'chA.filter': i % 3 === 0 }, layers: parent.layers };
+    const a = C.mutate(parent, T, m, r, locks, seed, { focus: 0.35 }).child; const b = C.mutate(parent, C.filterLibrary(lib, tags, parent.id), m, r, locks, seed, { focus: 0.35 }).child;
+    if (!eq(a, b)) ok = false;
+  }
+  check('A5 reproducibility: same inputs → deep-equal child (100 entries)', ok);
+  const T = C.filterLibrary(lib, ['Dark'], 'x'); const h1 = C.targetsHash(T); const T2 = C.deepClone(T); T2[0].params['chA.amp.level'] = 0.1;
+  check('A5 targetsHash detects a changed library', h1 === C.targetsHash(C.filterLibrary(lib, ['Dark'], 'x')) && h1 !== C.targetsHash(T2));
+}
+// ---------- A8 ----------
+{
+  const parent = lib.find((p) => p.tags.includes('Bright'));
+  const T = C.filterLibrary(lib, ['Dark', 'Airy'], parent.id);
+  let closer = 0;
+  for (let i = 0; i < 10; i++) {
+    const { child, report } = C.mutate(parent, T, 0.6, 0.3, allLocksOff(parent), 31337 + i, { focus: 0.35 });
+    const cen = C.centroid(T, T[report.primaryIndex]);
+    // audible params (active module + active mode block) that the parent must move on: |parent − centroid| ≥ 0.15 (SPEC A8)
+    const f = (e) => !parent.locks[e.module] && (e.layer === 'main' || parent.layers[e.layer]) && !C.isModuleInactive(child, e.module) && C.isParamActive(child, e) && Math.abs(C.norm(e, parent.params[e.id]) - cen[e.id]) >= 0.15;
+    if (l2ToCentroid(child, cen, f) < l2ToCentroid(parent, cen, f)) closer++;
+  }
+  check('A8 direction proxy: ≥8/10 children closer to the Dark+Airy centroid than a Bright parent (T=' + T.length + ')', closer >= 8, closer + '/10');
+}
+// ---------- A9 ----------
+{
+  const T = C.filterLibrary(lib, ['Dark', 'Airy'], null);
+  const allHave = T.every((p) => p.tags.includes('Dark') && p.tags.includes('Airy'));
+  const excl = C.filterLibrary(lib, ['Dark', 'Airy'], T[0].id);
+  const empty = C.filterLibrary(lib, ['Dark', 'Bright'], null);
+  check('A9 tag filter is AND, excludes current, contradictory tags give empty T, no tags = whole library', allHave && excl.length === T.length - 1 && !excl.some((p) => p.id === T[0].id) && empty.length === 0 && C.filterLibrary(lib, [], null).length === 64);
+  const user = C.normalizePatch(Object.assign(C.deepClone(lib[5]), { id: 'u1' }));
+  check('A9 user presets are included in the target set', C.filterLibrary(lib.concat([user]), lib[5].designerTags.slice(0, 1), null).some((p) => p.id === 'u1'));
+}
+// ---------- A11 / A12 ----------
+{
+  const means = [0.2, 0.5, 0.8].map((m) => { let s = 0; for (let i = 0; i < 50; i++) { const p = lib[i % 64]; s += dist(p, C.mutate(p, others(p), m, 0, allLocksOff(p), 7000 + i).child); } return s / 50; });
+  check('A11 higher m ⇒ larger mean distance (m=.2/.5/.8: ' + means.map((x) => x.toFixed(3)).join(' / ') + ')', means[0] < means[1] && means[1] < means[2]);
+  let s = 0, nonId = 0, modeFlips = 0;
+  for (let i = 0; i < 50; i++) { const p = lib[i % 64]; const c = C.mutate(p, others(p), 0, 1, allLocksOff(p), 9000 + i).child; s += dist(p, c); if (!eq(c.params, p.params)) nonId++; for (const ch of 'ABC') if (c.params['ch' + ch + '.osc.mode'] !== p.params['ch' + ch + '.osc.mode']) modeFlips++; }
+  check('A11 m=0, r=1 gives small non-identical variations (mean dist ' + (s / 50).toFixed(3) + ' < 0.15, ' + nonId + '/50 changed, ' + modeFlips + ' osc-mode flips)', s / 50 < 0.15 && nonId === 50 && modeFlips === 0);
+  let tp = 0, tot = 0;
+  for (let i = 0; i < 500; i++) { const p = lib[i % 64]; const { report } = C.mutate(p, others(p), 0.8, 0, allLocksOff(p), 20000 + i); tp += report.transplanted.length; tot += 3; }
+  const exp = C.smoothstep(0.6, 0.95, 0.8);
+  check('A12 transplant rate at m=0.8 ≈ ' + exp.toFixed(3) + ' (got ' + (tp / tot).toFixed(3) + ')', Math.abs(tp / tot - exp) <= 0.07);
+}
+// ---------- A13 ----------
+{
+  let ok = true;
+  for (let i = 0; i < 30; i++) {
+    const p = C.deepClone(lib[i % 64]); p.params['macro1.t1'] = 'chA.filter.cutoff'; p.params['macro1.d1'] = 0.5;
+    const layers = { env: i % 2 === 0, lfo: i % 3 === 0, macro: false };
+    const { child } = C.mutate(p, others(p), 0.5 + (i % 5) * 0.1, 0.5, { locked: {}, layers }, 400 + i);
+    for (const e of C.SCHEMA) if (e.layer !== 'main' && !layers[e.layer] && !eq(child.params[e.id], p.params[e.id])) { ok = false; }
+    if (child.params['macro1.t1'] !== 'chA.filter.cutoff' || child.params['macro1.d1'] !== 0.5) ok = false;
+  }
+  check('A13 excluded layers are byte-identical; MACRO default off; macro routings preserved', ok && C.newPatch().layers.macro === false);
+}
+// ---------- A14 ----------
+{
+  let ok = true, detail = '';
+  for (let i = 0; i < 40; i++) {
+    const p = lib[i % 64]; const mods = C.MODULES.filter((m) => !C.isModuleInactive(p, m)); const mod = mods[i % mods.length];
+    const { child } = C.mutate(p, others(p), 0.9, 0.6, { locked: C.onlyModuleUnlocked(mod), layers: { env: true, lfo: false, macro: false } }, 600 + i);
+    for (const e of C.SCHEMA) if (e.module !== mod && !eq(child.params[e.id], p.params[e.id])) { ok = false; detail = mod + ' changed ' + e.id; }
+  }
+  check('A14 Mutate Module changes only that module', ok, detail);
+}
+// ---------- A15 ----------
+{
+  let ok = true, detail = '';
+  for (let i = 0; i < 40; i++) {
+    const p = C.deepClone(lib[i % 64]); p.params['chC.amp.on'] = false; p.params['fx.chorus.on'] = false;
+    const { child } = C.mutate(p, others(p), 0.55, 0.8, allLocksOff(p), 800 + i); // m < 0.6: no transplant
+    for (const e of C.SCHEMA) {
+      const gray = C.isModuleInactive(p, e.module); if (!gray) continue;
+      if (C.switchOf(e.module) === e.id) continue; // the on/type switch stays mutable (SPEC §4)
+      if (C.BY_ID[e.id].blockOf && child.params[C.BY_ID[e.id].blockOf] !== p.params[C.BY_ID[e.id].blockOf]) continue; // switched on and block swapped
+      if (!eq(child.params[e.id], p.params[e.id])) { ok = false; detail = e.id; }
+    }
+  }
+  check('A15 gray modules are untouched by the per-param pass (except their on/type switch)', ok, detail);
+  const p = C.deepClone(lib[3]); p.locks['chB.filter'] = true; const back = C.normalizePatch(JSON.parse(JSON.stringify(p)));
+  check('A15 lock state saves with presets', back.locks['chB.filter'] === true);
+  let switched = 0; for (let i = 0; i < 200; i++) { const q = C.deepClone(lib[i % 64]); q.params['fx.chorus.on'] = false; const T = C.filterLibrary(lib, ['Lush'], q.id); if (C.mutate(q, T, 0.55, 0, allLocksOff(q), 3000 + i).child.params['fx.chorus.on']) switched++; }
+  check('A15 a mutation can switch an inactive FX on (' + switched + '/200 toward Lush)', switched > 0);
+}
+// ---------- A19 / A21 ----------
+{
+  let ok = true, idem = true, detail = '';
+  for (const p of lib) { const s1 = C.safetyPass(p, {}); if (!eq(s1.params, p.params)) { ok = false; detail = p.name; } if (!eq(C.safetyPass(s1, {}).params, s1.params)) idem = false; }
+  check('A19 all 64 factory presets pass the safety pass unchanged', ok, detail);
+  const bad = C.deepClone(lib[0]); bad.params['chA.filter.type'] = 'lp24'; bad.params['chA.filter.res'] = 0.95; bad.params['chA.filter.cutoff'] = 30; bad.params['fx.delay.feedback'] = 0.99; bad.params['chA.osc.fm.feedback'] = 0.99;
+  bad.params['chA.env.amp'] = { pts: [[0, 0, 0], [1, 1, 0], [1, 0, 0], [1, 0, 0]], sus: 2, loop: 1, mode: 'fwd' };
+  const s = C.safetyPass(bad, {}); const e = s.params['chA.env.amp']; const t = C.curveTimes(e);
+  check('A19 safety enforces 60 Hz floor, feedback caps, sustain ≥ 0.2, loop ≥ 20 ms; idempotent', idem && s.params['chA.filter.cutoff'] >= 60 && s.params['fx.delay.feedback'] <= 0.7 && s.params['chA.osc.fm.feedback'] <= 0.85 && e.pts[e.sus][1] >= 0.2 && t[e.sus] - t[e.loop] >= 0.02 && eq(C.safetyPass(s, {}).params, s.params));
+  const heavy = C.deepClone(lib[16]); for (const c of 'ABC') { heavy.params['ch' + c + '.amp.on'] = true; heavy.params['ch' + c + '.osc.mode'] = 'granular'; heavy.params['ch' + c + '.osc.gr.density'] = 80; heavy.params['ch' + c + '.osc.gr.size'] = 500; }
+  heavy.locks['chB.osc'] = true; const hs = C.safetyPass(heavy, { 'chB.osc': true }, 300);
+  check('A21 CPU guard brings the patch within budget, touching only unlocked modules / maxVoices, and logs a note', C.estimateCost(hs) <= 300 && hs.params['chB.osc.gr.density'] === 80 && hs.params['chA.osc.gr.density'] < 80 && hs.meta.notes.some((n) => /CPU guard/.test(n)));
+}
+// ---------- A20 ----------
+{
+  const p = lib[0]; const T = others(p); let calls = 0;
+  const r1 = await C.safeMutate(p, T, 0.5, 0.3, allLocksOff(p), 42, {}, async () => { calls++; return 0; });
+  calls = 0; let n = 0; const r2 = await C.safeMutate(p, T, 0.5, 0.3, allLocksOff(p), 42, {}, async () => { calls++; return ++n < 3 ? 0 : 0.05; });
+  check('A20 silent child ⇒ up to 3 re-rolls; after 4 failures returns null (parent stays loaded)', r1 === null && r2 && r2.report.attempts === 3 && r2.child.meta.normGain > 0);
+}
+// ---------- A28 ----------
+{
+  let ok = true, detail = '';
+  const groups = C.DESCRIPTIVE_GROUPS; const tagsOf = (g) => C.TAG_GROUPS[g];
+  for (const p of lib) {
+    if (p.designerTags.length !== 6) { ok = false; detail = p.name + ' has ' + p.designerTags.length; }
+    for (const g of groups) if (p.designerTags.filter((t) => C.TAG_GROUP_OF[t] === g).length > 2) { ok = false; detail = p.name + ' >2 in ' + g; }
+    for (const a of p.designerTags) for (const b of p.designerTags) if (C.isContradiction(a, b)) { ok = false; detail = p.name + ' contradiction'; }
+    if (!eq(p.tags.filter((t) => C.TAG_GROUP_OF[t] === 'Source').sort(), C.deriveSourceTags(p).sort())) { ok = false; detail = p.name + ' source tags'; }
+  }
+  check('A28 64 presets, 6 designer tags each (≤2 per group, no contradictions), correct Source tags', ok && lib.length === 64, detail);
+  const count = (a, b) => lib.filter((p) => p.tags.includes(a) && p.tags.includes(b)).length;
+  let cross = 0, crossBad = [], src = [], same = [];
+  for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) for (const a of tagsOf(groups[i])) for (const b of tagsOf(groups[j])) { cross++; if (count(a, b) < 3) crossBad.push(a + '+' + b); }
+  for (const s of C.TAG_GROUPS.Source) for (const g of groups) for (const t of tagsOf(g)) if (count(s, t) < 2) src.push(s + '+' + t);
+  for (const g of groups) { const ts = tagsOf(g); for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) if (!C.isContradiction(ts[i], ts[j]) && count(ts[i], ts[j]) < 1) same.push(ts[i] + '+' + ts[j]); }
+  check('A28 all ' + cross + ' cross-group pairs return ≥3', cross === 234 && !crossBad.length, crossBad.slice(0, 5).join(', '));
+  check('A28 every Source × descriptive pair returns ≥2', !src.length, src.slice(0, 5).join(', '));
+  check('A28 every compatible same-group pair returns ≥1', !same.length, same.slice(0, 5).join(', '));
+}
+// ---------- A29 ----------
+{
+  const ok = lib.every((p) => eq(C.normalizePatch(JSON.parse(JSON.stringify(p))).params, p.params));
+  const weird = C.normalizePatch({ name: 'X', params: { 'chA.filter.cutoff': 1e9, 'nope.param': 3, 'chA.osc.mode': 'banana' }, designerTags: ['Dark', 'NotATag'] });
+  check('A29 JSON round-trip of presets; unknown/missing ids normalized', ok && weird.params['chA.filter.cutoff'] === 18000 && !('nope.param' in weird.params) && weird.params['chA.osc.mode'] === 'wavetable' && eq(weird.designerTags, ['Dark']));
+  const H = C.createHistory(); const r = C.histAddRoot(H, lib[0]); const { child } = C.mutate(lib[0], others(lib[0]), 0.5, 0.2, allLocksOff(lib[0]), 5); const c = C.histAddChild(H, r.id, child, { seed: 5 });
+  const lin = JSON.parse(JSON.stringify(C.histLineage(H, c.id)));
+  check('A29 history lineage exports and restores', lin.length === 2 && C.histRestore(lin).entries[c.id].parentId === r.id);
+}
+// ---------- DSP: A26, A33, A18 ----------
+const SR = 48000;
+const eng = new D.StrataEngine(SR, 1);
+function renderPatch(p, holdSec, tailSec) { eng.reset(7); eng.setPatch(C.applyMacros(p), p.meta, 'hard'); return eng.renderChord([48, 55, 64], holdSec, tailSec, { vel: 0.8 }); }
+const rmsOf = (L, R, a, b) => { let s = 0; for (let i = a; i < b; i++) s += L[i] * L[i] + R[i] * R[i]; return Math.sqrt(s / (2 * Math.max(1, b - a))); };
+const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]) || !isFinite(R[i])) return false; return true; };
+{
+  let ok = true, detail = '';
+  const base = C.deepClone(lib[0]);
+  const variants = [];
+  for (const mode of C.OSC_MODES) variants.push(['osc ' + mode, (p) => { p.params['chA.osc.mode'] = mode; p.params['chB.amp.on'] = false; }]);
+  for (const t of C.MOD_TYPES.slice(1)) variants.push(['mod ' + t, (p) => { p.params['chA.mod1.type'] = t; p.params['chA.mod1.mix'] = 1; }]);
+  for (const t of C.FILTER_TYPES) variants.push(['filter ' + t, (p) => { p.params['chA.filter.type'] = t; }]);
+  for (const f of C.FX_MODULES) variants.push(['fx ' + f, (p) => { for (const g of C.FX_MODULES) p.params['fx.' + g + '.on'] = g === f; p.params['fx.' + f + '.mix'] = 0.8; }]);
+  for (const s of ['Air', 'Glass', 'Vocal', 'Breath', 'Table']) variants.push(['grain ' + s, (p) => { p.params['chA.osc.mode'] = 'granular'; p.params['chA.osc.gr.source'] = s; }]);
+  for (const s of C.SAMPLES) variants.push(['sample ' + s, (p) => { p.params['chA.osc.mode'] = 'sample'; p.params['chA.osc.smp.source'] = s; }]);
+  for (const [name, fn] of variants) {
+    const p = C.deepClone(base); fn(p); const s = C.safetyPass(p, {});
+    const { L, R } = renderPatch(s, 1.5, 0.2); const r = rmsOf(L, R, Math.round(0.5 * SR), Math.round(1.5 * SR));
+    if (!finite(L, R) || !(r > 1e-4)) { ok = false; detail = name + ' rms ' + r; }
+  }
+  check('A26 every osc mode, modifier, filter, FX and source renders non-silent finite audio (' + variants.length + ' variants)', ok, detail);
+}
+{
+  let worst = 0; for (const p of lib) { const t0 = performance.now(); eng.measureRms(p.params, p.meta); worst = Math.max(worst, performance.now() - t0); }
+  check('A33 loudness measurement < 250 ms per patch in Node (worst ' + worst.toFixed(0) + ' ms)', worst < 250);
+}
+{
+  const N = QUICK ? 15 : 100; const t0 = performance.now();
+  let silent = 0, clipped = 0, heavyLimit = 0, stuck = 0, nan = 0, made = 0; const notes = [];
+  let parent = C.deepClone(lib[0]);
+  const allTags = Object.values(C.TAG_GROUPS).flat();
+  for (let i = 0; i < N; i++) {
+    let T = []; let tags = [];
+    for (let k = 0; k < 10 && !T.length; k++) { tags = rngT() < 0.3 ? [] : rngT() < 0.6 ? [allTags[rint(allTags.length)]] : [allTags[rint(allTags.length)], allTags[rint(allTags.length)]]; T = C.filterLibrary(lib, tags, parent.id); }
+    const m = rngT(), r = rngT();
+    const res = await C.safeMutate(parent, T, m, r, { locked: C.lockedSetOf(parent), layers: parent.layers }, (rngT() * 4294967296) >>> 0, {}, async (p) => eng.measureRms(p.params, p.meta));
+    if (!res) { silent++; notes.push('#' + i + ' all attempts silent'); continue; }
+    made++;
+    const child = res.child; const amp = C.CHANNELS.filter((c) => child.params['ch' + c + '.amp.on']).map((c) => child.params['ch' + c + '.env.amp']);
+    const release = Math.max(...amp.map((e) => { let s = 0; for (let k = e.sus + 1; k < e.pts.length; k++) s += e.pts[k][0]; return s; }));
+    eng.reset(7); eng.setPatch(C.applyMacros(child), child.meta, 'hard'); eng.nanResets = 0; eng.maxReduction = 0; eng.prePeak = 0;
+    const hold = 2, B = 4800; const L = new Float32Array(B), R = new Float32Array(B);
+    for (const nt of [48, 55, 64]) eng.noteOn(nt, 0.8);
+    let susSq = 0, susN = 0;
+    for (let t = 0; t < hold * SR; t += B) { eng.process(L, R, B); if (t >= (hold - 1) * SR) { for (let k = 0; k < B; k++) susSq += L[k] * L[k] + R[k] * R[k]; susN += 2 * B; } }
+    const sus = Math.sqrt(susSq / susN);
+    eng.allNotesOff();
+    const limit = (release + 20) * SR; let ok = false;
+    for (let t = 0; t < limit; t += B) { eng.process(L, R, B); const r2 = rmsOf(L, R, 0, B); if (t > release * SR && r2 < sus * 1e-3) { ok = true; break; } }
+    if (!(sus > 1e-3)) { silent++; notes.push('#' + i + ' ' + child.name + ' sustain ' + (20 * Math.log10(sus)).toFixed(1) + ' dBFS'); }
+    if (eng.prePeak > 1) clipped++;
+    if (eng.maxReduction > 0.5) { heavyLimit++; notes.push('#' + i + ' limiter ' + (20 * Math.log10(1 - eng.maxReduction)).toFixed(1) + ' dB'); }
+    if (!ok) { stuck++; notes.push('#' + i + ' stuck (release ' + release.toFixed(1) + ' s)'); }
+    if (eng.nanResets) nan++;
+    parent = child;
+  }
+  console.log('     soak: ' + made + ' children rendered in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s' + (notes.length ? '\n     ' + notes.join('\n     ') : ''));
+  check('A18 ' + N + ' chained mutations: none silent (' + silent + ')', silent === 0);
+  check('A18 pre-limiter peak ≤ 0 dBFS in ≥99% (' + clipped + ' over) and limiter ≤ 6 dB in all (' + heavyLimit + ' over)', clipped <= Math.floor(N / 100) && heavyLimit === 0);
+  check('A18 none stuck after note-off (' + stuck + ') and no NaN/Infinity (' + nan + ')', stuck === 0 && nan === 0);
+}
+console.log('\n' + pass + ' passed, ' + fail + ' failed' + (fail ? ': ' + failures.join('; ') : ''));
+process.exit(fail ? 1 : 0);

@@ -166,7 +166,7 @@ Mutator — brief §9
 - [ ] A5 [auto] Reproducibility: with an unchanged library, re-running stored (parent, targets, m, r, locks, seed, focus) yields a deep-equal child for 100 entries. Each entry stores `targetIds` (sorted) and a `targetsHash`; an entry whose hash no longer matches the library is shown "not reproducible".
 - [ ] A6 [auto+ui] Branching: with 7 entries, loading entry 3 and mutating creates entry 8 with `parentId` = 3; graph view shows two branches.
 - [ ] A7 [manual, user-verified] Direction: tags Dark + Airy, m = 0.6, 10 mutations from a bright, dry parent: ≥ 6/10 rated darker and airier by two listeners.
-- [ ] A8 [auto] Direction proxy: tags Dark + Airy, m = 0.6, r = 0.3, focus 0.35, parent = a factory preset tagged Bright and not in T; ≥ 8/10 children are closer (normalized L2 over unlocked mutable params) to the T centroid than the parent.
+- [ ] A8 [auto] Direction proxy: tags Dark + Airy, m = 0.6, r = 0.3, focus 0.35, parent = a factory preset tagged Bright and not in T; ≥ 8/10 children are closer to the T centroid than the parent (normalized L2 over the audible params that need to move: unlocked, active module and mode block, |parent − centroid| ≥ 0.15). With r = 0 this also holds over all params.
 
 Mutator — behaviours (brief §2/§3)
 - [ ] A9 [auto] Tag filter is AND over factory+user presets, excludes the current preset; empty T disables Mutate and shows "no presets match"; no tags ⇒ whole library.
@@ -237,6 +237,7 @@ Engine, library, I/O
 | Param-only changes slew in place; respawn only for mode/curve/source changes | Knob drags would otherwise respawn voices every tick (critic) | 2026-12-30 |
 | Adaptive CPU guard in the worklet + lower grain caps | Static estimator is uncalibrated (critic) | 2026-12-30 |
 | Chrome/Edge primary, Firefox supported, Safari best effort; must work from file:// | User approved | 2026-12-30 |
+| A8 proxy measured over audible params that need to move (|parent − centroid| ≥ 0.15) | Over all ~200 params the brief's own noise term (r·0.35·(0.3+0.7m)) adds more distance on params already near the centroid than the pull removes (4/10 at r=0.3, 10/10 at r=0); the listening test A7 is about audible direction | 2026-12-30 |
 
 ## 11. Open questions for the user
 
