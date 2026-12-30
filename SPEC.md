@@ -1,0 +1,228 @@
+# Strata — SPEC (v0.1 prototype)
+
+Source: `docs/Strata_Product_Brief.pdf` (brief v1.0). Rules: `CLAUDE.md`. This file is the contract for the build; update it after every task.
+
+## 1. Goal
+
+Strata is a single-file browser pad synthesizer built around a Mutator: the player loads a pad, picks a few tags (e.g. Dark + Airy), presses Mutate, and gets a new, playable, named patch pulled toward library presets that carry those tags, with Mutation/Random amounts, module locks, Retry and a branching history so nothing good is lost. v0.1 is the first robust prototype: the **Mutator is complete** (every brief §2 behavior and every §9 test), and the engine is deep enough (4 oscillator modes, modifiers, filters, Haze, Drift Filter, support FX) that mutations change texture, not just brightness. Robust means: it never makes a silent, deafening, clicking or stuck patch, and it survives missing storage, MIDI or audio permissions.
+
+## 2. Prototype scope
+
+### IN v0.1
+- **Engine**: 3 channels × (Oscillator, Modifier 1, Modifier 2, Filter, Amp/Pan). 16-voice polyphony, voice stealing with 5 ms fade, per-voice drift (pitch, grain position, pan).
+  - Osc modes: **Wavetable** (6 procedural 64-frame tables, position, morph speed, unison 1–7, detune, spread); **FM** (2-op, ratio, index, feedback, index driven by the channel's free envelope by default); **Granular** (source = 4 procedural samples or any wavetable; position, scan rate, grain size 5–500 ms, density, pitch spray, position spray, window shape hann/tri/tukey, reverse probability); **Sample** (4 procedural samples: noise bands, bowed glass, vocal formant, breath; loop A/B start+length, crossfade, rate, A↔B morph).
+  - Modifier types: off, ring, AM, shaper-tanh, shaper-fold, bitcrush, freq shifter, comb resonator. Each: mix + ctl1 + ctl2.
+  - Filter types: off, LP12, LP24, BP12, BP24, HP12, HP24, notch, formant (vowel morph), phaser (2–12 all-pass stages). Cutoff, resonance, key-track, env amount.
+  - Amp/Pan: on, level, pan, width, velocity sensitivity.
+  - Master FX (fixed order): Drift Filter → Haze → Chorus → Tape Delay → Plate Reverb → soft limiter. Each FX has enable + mix.
+- **Modulation**: per channel 3 multi-point envelopes (amp, filter, free with selectable target), ≤16 breakpoints, per-segment curve, sustain point, loop region (forward/ping-pong). 4 LFOs (sine, tri, saw, square, S&H, smooth random), free-running, mono or per-voice, fade-in, 2 destinations each. 8 macros × up to 8 targets (range, curve). Sources: mod wheel → Macro 1, aftertouch → Macro 2, velocity, key position.
+- **Mutator (complete)**: tag filter (AND), target set, centroid, mutate() per §5, whole-channel transplant, Mutation/Random Amount, Retry, naming, Module Lock grid with ENV/LFO/MACRO toggles and reset, per-module Mutate/Retry (right-click and module menu), Fine Tuning (8 knobs), history tree (list + graph), star, rename, save as preset, A/B hold, clear with "include starred", safety pass incl. offline loudness + re-roll, CPU guard.
+- **UI**: Browse / Patch / Modulate pages, header Mutate + meter, on-screen 4-octave keyboard, QWERTY, Web MIDI (notes, velocity, CC1, CC64 sustain, aftertouch), Hold latch with 150 ms crossfade on patch change, shortcuts.
+- **Library**: 64 factory presets (§8), user presets in IndexedDB, JSON import/export (preset, bank, history lineage), 24-bit WAV render of a held chord.
+- **Hidden settings panel** (Shift+, or ⚙ in footer): Focus/centroid blend (default 0.35), CPU budget, preview-on-click toggle.
+
+### DEFERRED (with reason)
+| Deferred | Reason |
+|---|---|
+| Envelopes up to 68 breakpoints (v0.1 caps at 16) | Data model allows any count; 16 keeps the editor usable and curve blending cheap. Raise cap later. |
+| Envelope on *any* continuous parameter | Free envelope with a target picker covers the use; full per-param envelopes multiply UI and CPU. |
+| Tempo sync for envelopes/LFOs | No transport, host or sequencer in scope; would need a BPM concept first. |
+| Drawn LFO shape | Needs its own editor; six stock shapes give enough motion. |
+| Sync-granulator modifier | Overlaps the granular oscillator and is the costliest modifier per voice. |
+| OR-mode tag filter with weighted primary | Brief marks it optional; AND is the reference behavior. |
+| Multi-parent breeding, MIDI-mappable Fine Tuning, MIDI learn for macros | Open questions (§11); fixed CC1/aftertouch → Macro 1/2 meanwhile. |
+| Automated proof of the 40%-of-one-core target | Needs real-hardware profiling; v0.1 ships the CPU estimator/guard and a manual profiling step. |
+| Sample-accurate modulation | Control rate every 16 samples with per-sample linear smoothing of gains/cutoffs; inaudible on pads, ~8× cheaper. |
+
+## 3. Architecture decisions
+
+1. **One file `strata.html`**, inline CSS/JS, no CDN/fonts/assets. Sections delimited by comment markers: `/* == PURE CORE BEGIN == */ … /* == PURE CORE END == */` and `/* == DSP BEGIN == */ … /* == DSP END == */` (the DSP is the worklet source string).
+2. **Pure core** (no DOM/audio/`Math.random`/browser globals): schema, normalize/denormalize, `mulberry32`, `mutate()`, centroid, curve resample, safety clamps (non-audio part), tag filter, Source-tag derivation, naming, history-tree ops, CPU estimator, factory builder, patch migration. Node tests extract this block and `eval` it in a `vm` context.
+3. **`mutate(parent, targets, m, r, locks, seed, opts) → { child, report }`** is pure and deterministic. `targets` = array of patches (T); `opts` = `{ primaryIndex?, focus=0.35 }`; `report` lists transplanted channels, block-swapped modules, primary id. The seed is chosen outside (UI uses `crypto.getRandomValues`).
+4. **DSP in AudioWorklet, loaded from a Blob URL.** Two processors in one module: `strata-voices` (all per-voice DSP: osc, modifiers, filters, envelopes, LFOs, drift, amp/pan) and `strata-fx` (Drift Filter FFT, Haze, chorus, tape delay, Dattorro-style plate, soft limiter, NaN/denormal guard). Native nodes only for: output `GainNode` (master ramps), `AnalyserNode` (meter). Reason: everything that makes sound is plain JS, so the *same DSP code* runs in the live worklet, in `OfflineAudioContext` (loudness/WAV) and in Node tests via a small `registerProcessor` shim — the "100 mutations not silent/clipping/stuck" test is automatable. A native ConvolverNode reverb was rejected because Node cannot run it.
+5. **Patch transport**: main thread sends whole patch JSON (denormalized) to the worklet via `port.postMessage`; worklet compiles it to flat typed arrays. Procedural sources (wavetables 6×64 frames×1024 samples×3 mip levels, 4 samples ~4 s each) are generated once on the main thread from fixed seeds and transferred as `Float32Array`s; offline contexts get copies.
+6. **Crossfade on patch change**: held voices are re-spawned with the new patch with envelopes jumped to their current stage (no retrigger); old voices fade out over 150 ms. Transient voice count may reach 2× while fading (budgeted). FX params are smoothed over 150 ms; FX buffers (Haze, delay, reverb) persist.
+7. **Polyphony / CPU budget**: cost units per voice = Σ active channels (wavetable: unison; FM: 1.5; sample: 1; granular: 0.5 × concurrent grains where grains = density × size, capped 24/voice-channel; filter: 0.5; modifier: 0.3) × voices, plus FX (Drift 40, Haze 0.5 × grains, plate 10). Default budget 900 units (tuned so a 16-voice 3-channel granular patch with Haze fits ≤40% of a core on a 2020 laptop — verified manually). Hard caps in the worklet regardless of patch: 512 concurrent grains total, 32 voices including fading.
+8. **Storage**: IndexedDB DB `strata` v1, stores `presets` (user), `history` (entries), `meta`. If IndexedDB fails (private mode, file:// quirks) fall back to in-memory with an amber banner "storage unavailable — work will not persist". `localStorage` only for UI prefs, every access try/catch.
+9. **History entries store the full child patch** plus provenance (`seed, parentId, targetIds, primaryId, m, r, locks, tags, focus, kind: load|mutate|module|retry`). Reason: library presets can later be edited/deleted, so seed-only entries would not reload; a patch is ~10 KB. Reproducibility is still testable from provenance.
+10. **Audio start**: a "Start audio" overlay (user gesture) creates `AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })` (fallback default rate). Mutate pressed before start starts audio first. Missing AudioWorklet → clear error panel, Browse/history still usable.
+11. **Click-free rules**: all gain changes ramp ≥5 ms; note-off follows release; steal = 5 ms fade; DC blocker per channel; feedback paths add 1e-20 anti-denormal and are NaN-checked per block (NaN → reset that DSP state + mute block, log once).
+12. **Tests**: `tests/run.mjs` (no dependencies, `node tests/run.mjs`) runs pure-core and DSP-render tests. UI screenshots/smoke via Playwright headless Chromium served from `http://localhost` (AudioWorklet needs a secure context).
+
+## 4. Parameter schema outline
+
+Every parameter is one schema entry: `{ id, module, layer, kind, min, max, scale, step?, options?, default, mutable, safety?, activeWhen?, swapsBlock?, label, unit }`.
+- `kind`: continuous | stepped | enum | bool | curve. `scale`: linear | log | exp | semitone. Normalized value n∈[0,1] maps through scale (log for Hz and seconds, semitone for pitch).
+- `layer`: main | env | lfo | macro. `module`: lock granularity.
+- `activeWhen: { id, in: [...] }`: param only matters when e.g. osc mode = granular. Used by UI (show/hide), Fine Tuning relevance, CPU estimator, inactive-module detection.
+- `swapsBlock: true` on osc mode, modifier type, filter type (see §5.5).
+- **Patches are dense**: every schema id has a value (inactive mode blocks keep their values). `normalizePatch()` fills missing ids from defaults and drops unknown ones, so imports and old versions load. `patch = { schemaVersion, id, name, tags[], designerTags[], params{id: value}, locks{moduleId: bool}, layers{env,lfo,macro}, meta{ normGain, maxVoices, notes[] } }`.
+
+Modules (lock grid cells): `chA|chB|chC` × `.osc .mod1 .mod2 .filter .amp` (15) + `fx.drift fx.haze fx.chorus fx.delay fx.reverb` (5). Global non-cell groups: `lfo1–4` (layer lfo), `macro1–8` (layer macro). `master.level`, `fx.haze.freeze`, macro knob positions and polyphony are **not mutable**.
+
+Per channel (approx.): osc ≈ 32 (mode, pitch coarse/fine, + per-mode blocks: wt 6, fm 6, gran 11, sample 8), mod1/mod2 4 each (type, mix, ctl1, ctl2; ctl meaning/scale per type documented in schema `options`), filter 7, amp 5; envelopes 3 curves (layer env; module = the module they target: amp env → `.amp`, filter env → `.filter`, free env → its target's module). Total ≈ 200 scalar params + 9 curves + LFO/macro blocks.
+
+Inactive (gray) module: channel `amp.on = false` (whole channel gray), modifier/filter type `off`, FX `enable = false`.
+
+**Safety limits in schema** (`safety`): FM feedback ≤ 0.85; comb feedback ≤ 0.95; Haze feedback ≤ 0.9; delay feedback ≤ 0.85; filter resonance ≤ 0.97; unison ≤ 7; grain density ≤ 80 Hz; amp level ≤ 0.9; bitcrush bits ≥ 3.
+
+## 5. Mutation algorithm
+
+### 5.1 Target set (brief 3.2)
+- `T` = all library presets (factory + user) carrying **all** selected tags, excluding the preset whose `id` equals the current patch's library origin. **No tags selected ⇒ T = whole library** (Absynth: unfiltered results are the direction). T empty ⇒ Mutate/Retry disabled and filter shows "no presets match". History children are not library members until saved.
+- Primary target: uniform over T via `rng()` (first draw of the seed).
+- Centroid: per-param mean of T in normalized space; enums/bools: mode, ties broken by the primary's value if tied, else lowest option index; curves: mean of all T curves resampled to `max count` (≤16).
+- Effective target `T*`: continuous/stepped `lerp(primary, centroid, focus)`; enum/bool `focus < 0.5 ? primary : centroidMode` (resolves "lerp of an enum"; deterministic so tests can compute T*); curves resample-lerp.
+
+### 5.2 Mutation step (brief 3.3), order and RNG consumption fixed
+Iteration order is schema order. Each channel draws exactly 1 value for the transplant test; each param draws exactly 4 uniforms (u1 jitter, u2/u3 Box–Muller gauss, u4 enum) whether used or not, so reproducibility does not depend on branch taken.
+```
+rng = mulberry32(seed); primary = T[floor(rng()*|T|)]
+for c in A,B,C:
+  if every module of c is locked or inactive: skip (still consume draws)
+  if rng() < smoothstep(0.6, 0.95, m): transplant c from PRIMARY:
+     copy every unlocked module of c (all its main params; env-layer params only if ENV on), even if gray → may activate it
+     continue
+  for p in params of c in enabled layers:
+     if locked(p.module) or inactive(p.module) or !p.mutable: continue
+     t = clamp(m * (1 + 0.25*(2*u1-1)), 0, 1)        // jitter ±25%, capped at 1
+     continuous: v = lerp(A,T*,t) + gauss*r*0.35*(0.3+0.7m); v = clamp(reflect(v,0,1))
+     stepped:    as continuous, round to step in real units
+     enum/bool:  if u4 < m^1.5: v = T*  else if u4 < m^1.5 + r*0.25*(0.3+0.7m): v = legal option chosen by u1
+     curve:      §5.4
+global pass (no transplant): fx.* modules (main); lfo1–4 if LFO on; macro1–8 if MACRO on — same per-param rules
+block swap (§5.5); safety pass (§5.6); name (§6)
+```
+Resolutions: jitter is capped at t ≤ 1 so m = 1 never overshoots the target; the random-option probability for enums is scaled by `(0.3+0.7m)` like continuous noise, so m=0/r=1 stays a "variations" mode (~7.5% per enum) rather than flipping oscillator modes 25% of the time; FX/LFO/macro (outside channels) get a global pass the brief's loop omits; transplant may activate a gray module (how a sparse patch gains channels), the per-param pass never does.
+
+### 5.3 Amount 0 identity
+m = 0, r = 0 ⇒ t = 0, noise 0, enum probabilities 0, transplant probability 0 ⇒ params identical. Safety clamps are idempotent on safe parents (all factory/user presets are safe on save/load), and loudness gain lives in `meta.normGain` (not a param), so identity holds for `params` and `locks`.
+
+### 5.4 Curves
+Times blended in log domain, levels linear. Resample A and T* to `N = max(nA, nT)` points by normalized time, lerp by t, then map to `round(lerp(nA, nT, t))` points (brief says "target's count"; that would break the m=0 identity, so count also interpolates). Sustain/loop indices map by relative position. Noise: times × exp(gauss·r·0.35·(0.3+0.7m)), levels + gauss·r·0.2·(0.3+0.7m); then enforce t₀=0, monotonic times, levels in [0,1].
+
+### 5.5 Block swap
+When a `swapsBlock` enum changes value in the child, all params of that module whose `activeWhen` depends on it are copied from the **primary** (the source of the new mode), then the noise term (r) is applied. Reason: blending a granular block from a stale inactive block is meaningless; brief 3.1 "swaps a module's parameter block wholesale". At m=1, r=0: transplanted channels and swapped modules equal the primary exactly; other params are within `0.25·|A−T*|` of T*.
+
+### 5.6 Safety pass (brief 3.6)
+Pure part (in core, Node-tested, applied to child only; idempotent):
+1. Clamp to schema `safety` limits (feedback, resonance, density, level).
+2. Filter: any LP type with resonance > 0.8 ⇒ cutoff ≥ 60 Hz.
+3. Envelopes: amp envelope level at the sustain point ≥ 0.2 (if no sustain point, set it to the last breakpoint whose level ≥ 0.2, raising the last level to 0.2 if needed); loop regions ≥ 20 ms; release ≤ 20 s.
+4. CPU: estimate cost; if over budget, lower granular density on **unlocked** modules (floor 4 Hz), then lower `meta.maxVoices` (floor 8); append a note to `meta.notes`.
+5. Locked modules are never modified by the safety pass (their values came from a safe parent).
+
+Audio part (browser, async, OfflineAudioContext with the same DSP): render C3+G3+E4, velocity 0.8, with envelopes started **at the sustain point** ("measure mode"), discard first 100 ms, measure RMS over 400 ms. Reason: a 2 s-attack pad measured from note-on would read near-silent and be boosted to deafening. `normGain = −18 dBFS / RMS`, clamped to ±24 dB. Silent = RMS < −70 dBFS or needs > +24 dB ⇒ re-roll with `seed' = hash(seed, attempt)` (max 3 re-rolls); the stored seed is the one that produced the child. If all 4 attempts fail, keep the parent loaded and show "Mutation came out silent — try again or change tags"; nothing is added to history. UI ignores Mutate/Retry presses while a mutation is in flight (button shows busy).
+
+## 6. Naming, Retry, history
+
+- **Base name** = name of the nearest ancestor that is not a mutation (the loaded preset), or a renamed entry (renaming makes it a new base, rank 0). Trailing `" M<n>"` is stripped from imported names to find the base.
+- **Name** = `base + " M" + n`, n = smallest integer ≥ rank (rank = mutation depth from the base) not used by another entry with that base. So Glass Tide → M1 → M2; a second child of Glass Tide gets the next free number (M3 if M2 exists). Resolves the brief's clash between "rank" and "next free number".
+- **Retry** is enabled when the current entry is a mutation leaf (no children) and not starred. It deletes that entry, re-rolls from its parent with a new seed and the current m, r, tags, locks (module Retry keeps its single-module lock set), reuses the name and id slot; history length unchanged. Retrying a starred entry is disabled (would destroy a kept sound).
+- **History**: tree in IndexedDB, persists across reloads until cleared. Loading a library preset creates a root entry (kind `load`) lazily on first Mutate. List view newest first; graph view (SVG tree, branches visible). Click loads (crossfade). Mutating from any entry branches. Entry actions: star, rename, save as user preset, export lineage. Fine Tuning or Patch-page edits modify the current entry in place and set `edited: true` (reproducibility tests skip edited entries).
+- **A/B**: hold `B` to hear the parent (150 ms crossfades both ways).
+- **Clear history**: confirm dialog with "include starred" checkbox (default off); not undoable.
+
+## 7. UI outline
+
+- **Header (all pages)**: logo, tabs Browse/Patch/Modulate, patch name (editable), **Mutate** button (+ busy state), Retry, Hold toggle, output meter (peak+RMS, clip lamp), CPU estimate bar, audio/MIDI status.
+- **Browse**: tag filter in 5 columns (Timbre, Motion, Texture, Character, Source), multi-select AND, match count; result list (name, tags, Source chips); click = load + preview (2 s C3+G3+E4 chord if nothing is held; toggle in settings). Bottom **Mutator strip**, compact: Mutation Amount, Random Amount, Mutate, Retry, history dropdown, Save. Extended (toggle): Module Lock grid (3×5 + FX row of 5, ENV/LFO/MACRO toggles, Reset locks), Fine Tuning (8 knobs), full history list/graph.
+- **Lock cell states** (distinguishable without colour): lit = filled violet; dim = outlined; gray = hatched, 40% opacity, not clickable. Click toggles lit/dim; right-click = Mutate Module / Retry Module.
+- **Fine Tuning knobs** (bipolar, reset to centre on every load/mutation, relative offsets on all relevant params): Brightness (filter cutoffs of active channels), Attack, Release (amp envs), Grain Density, Grain Spray (granular channels), Haze Mix, Drift Depth (Drift Filter motion depth), Stereo Width. Disabled when no relevant active param. Not MIDI-mappable.
+- **Patch**: 3 channel rows × 5 module cards + FX row of 5 cards; cards render controls from the schema (`activeWhen` hides inactive mode params); each card has a menu (⋯) and right-click with Mutate Module / Retry Module.
+- **Modulate**: envelope editor (pick channel + env; drag points, double-click add/remove, set sustain, drag loop region, curve per segment), LFO editors (shape, rate, mode, fade, 2 destinations), macro matrix (8 × up to 8 targets with min/max/curve) with macro knobs.
+- **Keyboard**: on-screen 4 octaves (C2–B5 default, Z/X shift octave), mouse/touch, velocity from vertical click position.
+- **QWERTY notes** (Ableton-style): white `A S D F G H J K L ; '`, black `W E T Y U O P`. Shortcuts chosen to avoid note keys: `M` Mutate, `R` Retry, `[`/`]` prev/next history, **`Shift+S` star** (bare `S` is a note), hold `B` A/B, `Space` Hold latch, `Z`/`X` octave. All disabled while a text field has focus.
+- Controls: drag, wheel, arrow keys (Shift = fine), double-click reset, visible focus rings, `aria-label`s; layout works at 1280×720.
+
+## 8. Factory library plan
+
+- **64 presets** built deterministically by an in-file `buildFactory()` from **16 hand-designed archetypes** (each a full patch exercising different osc modes/FX) × tag recipes (tag → parameter tendencies, e.g. Dark: lower cutoffs, negative Drift tilt; Airy: noise/breath sources, Haze mix up, HP on one channel; Grainy: granular density/spray; Chaotic: S&H LFOs, high scan rate) + per-preset hand overrides. Reason: generating from schema-aware code survives schema changes; 64 frozen JSON blobs would not, and 64 fully hand-tuned pads is not realistic in one pass. The 16 archetypes satisfy the milestone-2 "ten hand-made pads sound finished" check.
+- **Tags**: each preset has exactly **6 designer tags** across Timbre/Motion/Texture/Character (max 2 per group, no contradictory pairs: Dark+Bright, Static+{Chaotic, Evolving, Pulsing, Swelling}, Smooth+{Noisy, Grainy}) plus **derived Source tags** (every oscillator mode on an active channel; `Hybrid` if ≥2 distinct modes). Brief says 3–6 tags per preset; Source tags are derived and not counted.
+- **Coverage criterion, defined**: "every two-tag search" = every pair of tags from **two different descriptive groups** (234 pairs). Within-group pairs (some contradictory, e.g. Dark+Bright) and Source pairs are excluded. Feasibility checked: a greedy covering design gives all 234 pairs ≥ 3 with 64 presets × 6 tags; with 5 tags per preset 124 pairs fall short, so 6 is required. Tag sets are fixed first by the covering design; archetype + recipes are then chosen to fit the tags. Source × descriptive pairs: target ≥ 1 for every pair.
+- Risk: forcing 6 tags per preset dilutes tag meaning; mitigated by recipes making each tag audible, and the direction tests (A7/A8).
+
+## 9. Acceptance criteria
+
+Labels: **[auto]** Node test in `tests/run.mjs`; **[ui]** Playwright smoke/screenshot; **[manual]** listening or hands-on check.
+
+Mutator — brief §9
+- [ ] A1 [auto] m=0, r=0: child `params`, `locks`, `layers` deep-equal parent; only name/id differ (200 random seeds, all 64 factory presets as parents).
+- [ ] A2 [auto] m=1, r=0: every unlocked mutable param of a transplanted channel or swapped module equals the primary's; every other unlocked mutable param satisfies `|v − T*| ≤ 0.25·|A − T*| + 1e-9`; ≥1 channel transplanted in ≥ 9 of 10 runs.
+- [ ] A3 [auto] Locks: a dim (locked) module's params (all layers) are byte-identical (`JSON.stringify`) after 50 chained mutations at m=1, r=1, including after the safety pass.
+- [ ] A4 [auto] Retry: history size unchanged, name reused, seed differs, parent unchanged.
+- [ ] A5 [auto] Reproducibility: re-running stored (parent, targets, m, r, locks, seed, focus) yields a deep-equal child for 100 entries.
+- [ ] A6 [auto+ui] Branching: with 7 entries, loading entry 3 and mutating creates entry 8 with `parentId` = 3; graph view shows two branches.
+- [ ] A7 [manual] Direction: tags Dark + Airy, m = 0.6, 10 mutations from a bright, dry parent: ≥ 6/10 rated darker and airier by two listeners.
+- [ ] A8 [auto] Direction proxy: same setup; ≥ 8/10 children are closer (normalized L2 over unlocked mutable params) to the T centroid than the parent.
+
+Mutator — behaviours (brief §2/§3)
+- [ ] A9 [auto] Tag filter is AND over factory+user presets, excludes the current preset; empty T disables Mutate and shows "no presets match"; no tags ⇒ whole library.
+- [ ] A10 [auto] Naming: Glass Tide → "Glass Tide M1" → "Glass Tide M2"; a sibling of M1 gets the next free number; renamed entry becomes a new base.
+- [ ] A11 [auto] Higher m ⇒ larger mean distance from parent (monotonic over m = 0.2, 0.5, 0.8 averaged over 50 seeds); r > 0 at m = 0 gives non-identical but small changes (mean normalized distance < 0.15).
+- [ ] A12 [auto] Transplant rate ≈ smoothstep(0.6, 0.95, m) per unlocked channel (±0.07 over 500 runs at m = 0.8).
+- [ ] A13 [auto] ENV/LFO/MACRO off ⇒ those layers byte-identical; MACRO off by default and macro routings preserved.
+- [ ] A14 [auto] Mutate Module changes only that module; Retry Module re-rolls it with a new seed.
+- [ ] A15 [auto] Gray modules are untouched by the per-param pass; lock state saves with presets; Reset restores the preset's stored locks.
+- [ ] A16 [ui] Fine Tuning: knobs reassign after load/mutation, disabled when irrelevant (e.g. Grain Density on a patch with no granular channel), moving one edits the current entry and marks it edited.
+- [ ] A17 [ui] Star (Shift+S), rename, save-as-preset, clear history with/without "include starred", A/B hold B, `[`/`]` navigation, M/R shortcuts from every page.
+
+Safety and robustness
+- [ ] A18 [auto] 100 consecutive mutations (chained, m and r random, random tags) rendered in Node with the real DSP: none silent (sustain RMS > −60 dBFS), none clipping (pre-limiter peak ≤ 0 dBFS in ≥ 99, limiter reduction ≤ 6 dB in all), none stuck (output < −60 dBFS within release + 8 s after note-off), no NaN/Infinity.
+- [ ] A19 [auto] Safety pass is idempotent; enforces feedback/resonance/60 Hz floor/sustain ≥ 0.2/loop ≥ 20 ms; all 64 factory presets pass unchanged.
+- [ ] A20 [auto] Silent child ⇒ up to 3 re-rolls; after 4 failures the parent stays loaded and history is unchanged.
+- [ ] A21 [auto] CPU guard keeps every child within budget, touching only unlocked modules / maxVoices, and logs a note.
+- [ ] A22 [manual] Holding a chord with Hold on and pressing Mutate 20× gives 150 ms crossfades, no clicks, no retrigger of slow attacks.
+- [ ] A23 [manual] Note-off follows release with no clicks at 16 voices; voice stealing is click-free (milestone 1).
+- [ ] A24 [ui] App loads with no console errors; works when IndexedDB, Web MIDI or localStorage are unavailable (banner shown, in-memory fallback).
+- [ ] A25 [manual] 16 voices of a 3-channel granular patch with Haze stay under ~40% of one core (Chrome performance panel, 2020-era laptop); no dropouts.
+
+Engine, library, I/O
+- [ ] A26 [auto] Each osc mode, modifier type, filter type and FX renders non-silent, finite output in Node.
+- [ ] A27 [manual] The 16 archetypes sound finished without the Mutator; mutations between archetypes of different osc modes are clearly different textures.
+- [ ] A28 [auto] 64 factory presets; each has 6 designer tags (≤2 per group, no contradictory pair) and correct derived Source tags; all 234 cross-group descriptive pairs return ≥ 3; every Source × descriptive pair returns ≥ 1.
+- [ ] A29 [auto] JSON export → import round-trips presets, banks and history lineages; unknown/missing ids are normalized.
+- [ ] A30 [ui+manual] WAV render (24-bit, chosen voicing and length + tail) downloads, is deterministic for a fixed seed, and sounds like live playback.
+- [ ] A31 [ui] QWERTY, on-screen keyboard and Web MIDI (velocity, CC64 sustain, CC1 → Macro 1) play notes; shortcuts do not fire while typing.
+- [ ] A32 [ui] Layout usable at 1280×720; all controls keyboard reachable with focus rings; lock states distinguishable in grayscale screenshot.
+
+## 10. Decision log
+
+| Decision | Reason | Date |
+|---|---|---|
+| v0.1 = full Mutator + reduced-depth engine (16 breakpoints, no tempo sync, no drawn LFO, no sync granulator) | Mutator is the product; these cuts don't change mutation texture variety | 2026-12-30 |
+| All sound-producing DSP in worklet JS, incl. plate reverb and limiter | Same code runs live, offline and in Node, making A18 automatable | 2026-12-30 |
+| Control-rate modulation every 16 samples with smoothing | ~8× cheaper; inaudible on pads | 2026-12-30 |
+| Dense patches: all mode blocks stored; `normalizePatch()` fills defaults | Blending/centroid always defined; old/imported patches load | 2026-12-30 |
+| Enum T* = primary when focus < 0.5, else centroid mode | "lerp" undefined for enums; deterministic for tests | 2026-12-30 |
+| Jitter capped at t ≤ 1 | m=1 must not overshoot target (A2) | 2026-12-30 |
+| Enum random-pick probability scaled by (0.3+0.7m) | Keeps m=0/r=1 a subtle "variations" mode | 2026-12-30 |
+| Global per-param pass for FX, LFO, macro layers | Brief loop only covers channels; FX must be mutable | 2026-12-30 |
+| Transplant may activate gray modules; per-param pass never does | Faithful "gray can't mutate" while letting sparse patches grow | 2026-12-30 |
+| Block swap copies new mode's block from the primary | Wholesale swap per brief 3.1; stale blocks are meaningless | 2026-12-30 |
+| Curve point count interpolates with t | Brief's "target count" breaks m=0 identity | 2026-12-30 |
+| Loudness measured in "measure mode" (envelopes at sustain), ±24 dB gain clamp, gain in `meta.normGain` | Slow attacks would otherwise be over-boosted; keeps identity/lock tests exact | 2026-12-30 |
+| After 4 silent attempts keep parent, add nothing | Guarantees "never silent" | 2026-12-30 |
+| Safety pass never edits locked modules | Lock test must hold byte-for-byte | 2026-12-30 |
+| Naming: n = smallest free integer ≥ rank, per base | Resolves rank vs "next free number" clash | 2026-12-30 |
+| Retry only on current non-starred mutation leaf | Never deletes something off-screen or kept | 2026-12-30 |
+| History stores full patches + provenance, persists until cleared | Library presets may change; entries ~10 KB | 2026-12-30 |
+| No tags ⇒ T = whole library | Matches unfiltered browser results being the direction | 2026-12-30 |
+| QWERTY Ableton-style; star = Shift+S; A/B = hold B; Hold = Space | Brief shortcut S collides with note keys | 2026-12-30 |
+| Crossfade re-spawns voices at current env stage | Honors "crossfade, no retrigger" even across mode changes | 2026-12-30 |
+| `fx.haze.freeze` not mutable | A mutated freeze would create "stuck" patches | 2026-12-30 |
+| Factory = 16 archetypes + tag recipes → 64, exactly 6 designer tags; coverage defined over 234 cross-group pairs | All-pairs ≥3 is infeasible (needs 1305 tag-pair slots; 64×15 = 960 max); cross-group version verified feasible only at 6 tags | 2026-12-30 |
+| IndexedDB with in-memory fallback + banner | Private mode / file:// can block IndexedDB | 2026-12-30 |
+
+## 11. Open questions for the user
+
+1. **Focus control** (brief): show the 0.35 centroid blend as a visible "Focus" knob ("become that preset" ↔ "become that category")? *Default: hidden settings only in v0.1; promote to the Mutator strip if testers like it.*
+2. **Multi-parent breeding** (brief): wanted? *Default: no in v0.1; the pure `mutate()` with `targets = [entryB]` makes it a cheap later addition.*
+3. **Fine Tuning MIDI-mappable** (brief)? *Default: no (Absynth behaviour); macros cover performance via CC1/aftertouch.*
+4. **Retrigger on Mutate** (brief)? *Default: crossfade over 150 ms, no retrigger (confirming the brief).*
+5. **Library tag coverage**: accept the redefinition "every pair of tags from two different groups returns ≥3" with exactly 6 designer tags per preset, or prefer fewer, more honest tags (4–5) with ≥2 coverage, or a larger library (~80)? *Default: 6 tags, cross-group ≥3, 64 presets.*
+6. **Gray modules**: may a high-amount channel transplant switch on an inactive channel/modifier/FX (lets sparse pads grow), or must gray stay strictly untouched? *Default: transplant may activate; per-param pass never does.*
+7. **Shortcut clash**: the brief's `S` = star collides with QWERTY note keys. OK with `Shift+S` star, hold `B` for A/B, `Space` for Hold? *Default: yes.*
+8. **History persistence**: brief says "this session"; keep history across page reloads (IndexedDB) until the player clears it? *Default: persist.*
+9. **No tags selected**: should Mutate use the whole library as direction, or be disabled until a tag is picked? *Default: whole library.*
+10. **Factory realism**: accept 64 presets derived from 16 hand-designed archetypes + tag recipes in v0.1, with full hand-tuning of all 64 later? *Default: yes.*
