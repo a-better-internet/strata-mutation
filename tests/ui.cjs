@@ -64,7 +64,15 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
     const dashed = await page.locator('svg.tree line.breed').count();
     await page.keyboard.press('r'); await page.waitForFunction((s) => !window.__strata.S.busy && window.__strata.S.hist.entries[window.__strata.S.entryId].seed !== s, e.seed);
     const e2 = await page.evaluate(() => { const e = window.__strata.S.hist.entries[window.__strata.S.entryId]; return { kind: e.kind, partnerId: e.partnerId }; });
+    // Retry on a bred entry ignores the tag filter (tags that match nothing)
+    const sd = await page.evaluate(() => { const S = window.__strata.S; S.savedTags = S.tags; S.tags = new Set(['Dark', 'Bright']); return S.hist.entries[S.entryId].seed; });
+    await page.keyboard.press('r'); const retriedNoTags = await page.waitForFunction((s) => !window.__strata.S.busy && window.__strata.S.hist.entries[window.__strata.S.entryId].seed !== s, sd, { timeout: 5000 }).then(() => true, () => false);
+    await page.evaluate(() => { const S = window.__strata.S; S.tags = S.savedTags; });
     await page.click('#histViewBtn'); await page.waitForTimeout(150); const meta = await page.locator('.hrow.current .meta').textContent();
+    // the row's ⋯ button opens the menu from the keyboard (Enter must not fall through to "load")
+    await page.locator('.hrow .more').nth(2).focus(); await page.keyboard.press('Enter'); await page.waitForTimeout(100);
+    const menuOpen = await page.isVisible('#ctxMenu'); await page.keyboard.press('Escape'); await page.evaluate(() => { document.querySelector('#ctxMenu').style.display = 'none'; });
+    ok('B4 Retry on a bred entry works when no preset matches the tags; Enter on a row ⋯ button opens the menu', retriedNoTags && menuOpen, JSON.stringify({ retriedNoTags, menuOpen }));
     await page.screenshot({ path: path.join(out, '04b-breed-list.png') }); await page.click('#histViewBtn'); await page.waitForTimeout(150);
     ok('B4 Breed from the entry menu: breed child of the current entry, dashed tree link, "× partner" in the list, Retry keeps the partner (' + meta.trim() + ')',
       e.kind === 'breed' && e.partnerId === partner && e.parentId === before.cur && dashed === 1 && e2.kind === 'breed' && e2.partnerId === partner && meta.includes('×'), JSON.stringify([e, e2, dashed])); }
@@ -90,9 +98,13 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   await page.click('nav.tabs button[data-page=modulate]'); await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, '06-modulate.png') });
   ok('Modulate page renders envelope editor, LFOs, velocity/key sources and macro curves', await page.isVisible('#envCanvas') && (await page.locator('#page-modulate :text("Key position")').count()) === 1 && (await page.locator('#page-modulate input.curve').count()) >= 8);
+  // edits mutate S.current in place: the last-sent copy must not be the same object, or structural edits never crossfade
+  ok('Last-sent patch is a copy, not the live params (structural edits crossfade)', await page.evaluate(() => window.__strata.S.lastSent !== window.__strata.S.current.params));
   // B4 drawn LFO shape editor: pick "drawn" on LFO 1, then edit by keyboard and by dragging
-  { await page.locator('#page-modulate .lfo-grid select[aria-label=shape]').first().selectOption('drawn'); await page.waitForTimeout(200);
-    const cv = page.locator('#page-modulate canvas.steps'); const shown = await cv.count();
+  { await page.locator('#page-modulate .lfo-grid select[aria-label=shape]').first().selectOption('sine'); await page.waitForTimeout(200);
+    const n0 = await page.locator('#page-modulate canvas.steps').count();
+    await page.locator('#page-modulate .lfo-grid select[aria-label=shape]').first().selectOption('drawn'); await page.waitForTimeout(200);
+    const cv = page.locator('#page-modulate canvas.steps[aria-label^="LFO 1 "]'); const shown = (await page.locator('#page-modulate canvas.steps').count()) - n0;
     const s0 = await page.evaluate(() => window.__strata.S.current.params['lfo1.steps'].slice());
     await cv.first().focus(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Shift+ArrowUp');
     const s1 = await page.evaluate(() => window.__strata.S.current.params['lfo1.steps'].slice());

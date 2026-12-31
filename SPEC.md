@@ -33,10 +33,10 @@ Anything unfinished is recorded here rather than left half-built. Cheaper DSP va
 | Envelopes up to 68 breakpoints (v0.1 caps at 16) | Data model allows any count; 16 keeps the editor usable and curve blending cheap. Raise cap later. |
 | Envelope on *any* continuous parameter | Free envelope with a target picker covers the use; full per-param envelopes multiply UI and CPU. |
 | Tempo sync for envelopes/LFOs | No transport, host or sequencer in scope; would need a BPM concept first. |
-| Drawn LFO shape | Needs its own editor; six stock shapes give enough motion. |
-| Sync-granulator modifier | Overlaps the granular oscillator and is the costliest modifier per voice. |
+| ~~Drawn LFO shape~~ | Built in v0.2 (§14.2). |
+| ~~Sync-granulator modifier~~ | Built in v0.2 (§14.1). |
 | OR-mode tag filter with weighted primary | Brief marks it optional; AND is the reference behavior. |
-| Multi-parent breeding, MIDI-mappable Fine Tuning, MIDI learn for macros | Open questions (§11); fixed CC1/aftertouch → Macro 1/2 meanwhile. |
+| Multi-parent breeding (two-entry breeding built in v0.2, §14.3), MIDI-mappable Fine Tuning, MIDI learn for macros | Open questions (§11); fixed CC1/aftertouch → Macro 1/2 meanwhile. |
 | Automated proof of the 40%-of-one-core target | Needs real-hardware profiling; v0.1 ships the CPU estimator/guard and a manual profiling step. |
 | Sample-accurate modulation | Control rate every 16 samples with per-sample linear smoothing of gains/cutoffs; inaudible on pads, ~8× cheaper. |
 
@@ -261,6 +261,11 @@ Engine, library, I/O
 | FX on/off and FX mix/feedback ramp per sample (smoothstep for on/off); an FX switched on from fully off starts from cleared buffers with its input faded in; the Drift Filter fills its 1024-sample window before fading in | The new sine click test found every FX on/off clicking (Drift 102×, reverb 41×, others 6–24×) and block-stepped mix changes; now ≤ 2.1× vs 25–177× for a hard cut | 2026-12-31 |
 | Click testing uses two detectors: a pure sine through the full chain (2nd difference vs steady, < 4×) and the with/without-event onset ratio on a bright pad; an event that changes nothing fails | Reviewer: the onset ratio alone missed late steps, no-ops and FX | 2026-12-31 |
 | Bus leveler attack 10 ms → 3 ms | Adding parameters re-rolled the soak's children; 2/100 then overshot 0 dBFS pre-limiter (transients faster than the leveler). With 3 ms: 1/100 at +1.0 dBFS, A18 passes | 2026-12-31 |
+| v0.2 scope = sync granulator, drawn LFO, breed two entries; sample import out | User's choice, 2026-12-31 (§13, §14) | 2026-12-31 |
+| The UI keeps a copy of the last-sent params, not a reference | Reviewer: edits mutate the live patch in place, so a structural edit (modifier type, unison, envelope point count) compared equal and was sent as an in-place update: clicks, and a NaN when an envelope point was removed during release. Predates v0.2 | 2026-12-31 |
+| A crossfaded-out patch keeps its own copy of the mono-LFO state | Fading voices otherwise jumped to the new patch's LFO shapes at the switch (onset proxy 0.287 → 0.005) | 2026-12-31 |
+| LFO outputs pass a two-stage 3 ms slew per voice | Square, s&h and drawn steps with no glide stepped a gain within one 32-sample block, against the ≥ 5 ms ramp rule; one stage left a slope kink (7×), two stages pass (3.4×) and modulation depth is kept | 2026-12-31 |
+| Schema version 3 (`steps` kind, `lfoK.steps`/`glide`, modifier `sync`) | Old patches normalize to the default sine steps | 2026-12-31 |
 
 ## 11. Open questions for the user
 
@@ -307,13 +312,14 @@ User picked **E1 sync granulator**, **E3 drawn LFO shape** and **X1 breed two en
 
 ### 14.1 Sync granulator (modifier type `sync`)
 - Re-grains the channel signal in time with its pitch: two overlapping Hann grains (50 % overlap, constant-sum), retriggered every ½ grain length, where grain length = **ctl 1 → 1–8 pitch periods** and grains play back at **ctl 2 → −12…+12 semitones** (formant-style shift; the note's pitch stays). Mix as for every modifier.
-- Stereo ring buffer of 2048 samples per voice-channel-slot, allocated outside the audio callback when a patch first uses `sync` and cleared on note start; grain length capped so a grain never overtakes the write head (≈ 2000 / rate samples).
+- Stereo ring buffer of 2048 samples per voice-channel-slot, allocated outside the audio callback when a patch first uses `sync` and cleared on note start; grain length capped so a grain never overtakes the write head (≈ 2000 / rate samples, about 40 ms). *Amended 2026-12-31:* so on low notes (below about C2) the top of the grain range is capped below 8 periods; a bigger buffer would cost 4× the memory.
+- *Amended after review:* both grains run on one shared phase (offsets 0 and ½), and each latches its read start when its own window restarts, so changing the grain length or the pitch never cuts a grain mid-window (the first design clicked at 313× steady when the grain shrank).
 - CPU estimate: 0.6 units (other modifiers 0.3). Control labels from the schema: grain, shift.
 - *Default chosen:* 2 factory presets tagged Grainy gain a sync granulator on a free modifier slot (designer tags unchanged).
 
 ### 14.2 Drawn LFO shape
 - `drawn` joins the LFO shapes. Each LFO gets a 32-step shape (`lfoK.steps`, new schema kind `steps`, values −1…1) and a glide (`lfoK.glide`, 0 = hard steps, 1 = fully smooth), both active only when the shape is `drawn`.
-- Default steps: one sine cycle, so switching to `drawn` sounds like `sine` until edited.
+- Default steps: one sine cycle, so switching to `drawn` sounds like `sine` until edited. *Amended after review:* the steps are only mutated while the child's LFO shape is `drawn`, so hidden steps do not drift away from that.
 - Mutation: `steps` behaves like a continuous parameter per step: lerp toward T* with the param's jittered t, plus the usual noise from a sub-RNG seeded from the param's 4 draws (RNG consumption per param stays fixed); centroid = per-step mean.
 - Editor: a 32-bar canvas in the LFO card when the shape is `drawn`; drag to draw; keyboard: ←/→ select a step, ↑/↓ change it, focus ring.
 - *Default chosen:* 2 factory presets tagged Pulsing use a drawn shape on an LFO that already has a destination.
@@ -322,11 +328,14 @@ User picked **E1 sync granulator**, **E3 drawn LFO shape** and **X1 breed two en
 - History entry menu (right-click, ⋯, or the ContextMenu key on a row): **Breed current toward this**. Child = `safeMutate(current, [partner], m, r, current locks/layers, seed)`: the partner is the whole target set, so primary = centroid = partner; tags are ignored. Amount, Random, locks, layers, safety pass and loudness re-roll all apply as for Mutate.
 - History: kind `breed`, `partnerId`, child of the current entry, normal "M n" naming; list rows show "× partner"; the tree draws a dashed link from partner to child. Retry re-rolls with the same partner; disabled if the partner is gone. Breeding an entry with itself is not offered.
 - The "not reproducible" check for breed entries hashes the partner entry's patch.
+- *Amended after review:* breeding is offered right after loading a preset (a root entry is created first); Retry on a breed entry ignores the tag filter and is disabled once the partner is gone; lineage import remaps `partnerId`, and a partner not in the file shows as "× missing entry".
 
 ### 14.4 Acceptance criteria (v0.2)
-- [ ] B1 [auto] `sync` renders non-silent, finite audio for notes 24–108 with grain 0, 0.5, 1 and shift 0, 0.5, 1; mix 0 equals the modifier being off; changing grain length changes the spectrum.
-- [ ] B2 [auto] Drawn LFO: engine output follows the steps (glide 0 = step values, glide 1 = smooth interpolation through them); m = 0, r = 0 leaves steps identical; m = 1, r = 0 puts every step within jitter of T*; LFO layer off or the LFO locked leaves steps byte-identical; safety clamps to 32 values in −1…1; JSON round-trip; patches without steps normalize to the default.
-- [ ] B3 [auto] Breed: deterministic for a fixed seed; at m = 1, r = 0 every unlocked continuous param is within jitter of the partner; locks respected; entry stores kind `breed` and `partnerId`; Retry keeps the partner.
-- [ ] B4 [ui] Breed from the entry menu creates a `breed` child of the current entry, shows "× partner", draws the dashed tree link, and Retry works; drawn-shape editor edits steps by mouse and keyboard; both have no console errors.
-- [ ] B5 [auto] Every v0.1 automated criterion still passes (incl. A18 soak, A19, A28, click tests); sync and drawn are covered by the IMPL check.
+- [x] B1 [auto] `sync` renders non-silent, finite audio for notes 24–108 with grain 0, 0.5, 1 and shift 0, 0.5, 1; mix 0 equals the modifier being off; changing grain length changes the spectrum.
+- [x] B2 [auto] Drawn LFO: engine output follows the steps (glide 0 = step values, glide 1 = smooth interpolation through them); m = 0, r = 0 leaves steps identical; m = 1, r = 0 puts every step within jitter of T*; LFO layer off or the LFO locked leaves steps byte-identical; safety clamps to 32 values in −1…1; JSON round-trip; patches without steps normalize to the default.
+- [x] B3 [auto] Breed: deterministic for a fixed seed; at m = 1, r = 0 every unlocked continuous param is within jitter of the partner; locks respected; entry stores kind `breed` and `partnerId`; Retry keeps the partner.
+- [x] B4 [ui] Breed from the entry menu creates a `breed` child of the current entry, shows "× partner", draws the dashed tree link, and Retry works; drawn-shape editor edits steps by mouse and keyboard; both have no console errors.
+- [x] B5 [auto] Every v0.1 automated criterion still passes (incl. A18 soak, A19, A28, click tests); sync and drawn are covered by the IMPL check. *(last full run 2026-12-31: 58 Node checks incl. A18 100/100, all UI checks)*
+- 2026-12-31 v0.2 built (sync granulator, drawn LFO, breeding) and reviewed; the review's 2 high and 5 medium findings are fixed with tests (aliasing check, sync click test that fails the first design at 313×, breed Retry without matching tags, ⋯ button by keyboard).
+- Still open from that review: modifier buffers (sync, comb, shifter) and the bus buffers are allocated on the audio thread on first use (message handler or callback); preallocating all of them would cost about 5 MB per engine. The per-step mutation noise gives jagged drawn shapes at high Random (a smoothed noise is an option). The engine could decide update vs crossfade itself from the compiled patch (the reviewer's alternative).
 

@@ -407,8 +407,18 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
     for (const [shape, extra] of [['drawn', { 'lfo1.glide': 0, 'lfo1.steps': Array.from({ length: C.LFO_STEPS }, (_, i) => (i % 8 < 4 ? 1 : -1)) }], ['square', {}], ['s&h', {}]]) {
       const p = sine([]); Object.assign(p.params, { 'lfo1.shape': shape, 'lfo1.rate': 3, 'lfo1.dest1': 'A.level', 'lfo1.amt1': 0.8 }, extra);
       const base = [{ at: 0, fn: () => eng.noteOn(57, 0.8) }]; const ref = d2(runS(sine([]), 2, base), SR, 2 * SR);
-      lr.push([shape, d2(runS(p, 2, base), SR, 2 * SR) / ref]); }
-    check('LFO steps on level stay click-free (' + lr.map(([n, x]) => n + ' ' + x.toFixed(1) + '×').join(', ') + '; < 4× steady)', lr.every(([, x]) => x < 4)); }
+      const o = runS(p, 2, base); const w = []; for (let t = SR; t + 480 <= 2 * SR; t += 480) { let q = 0; for (let i = t; i < t + 480; i++) q += o[i] * o[i]; w.push(Math.sqrt(q / 480)); }
+      lr.push([shape, d2(o, SR, 2 * SR) / ref, Math.max(...w) / Math.max(1e-9, Math.min(...w))]); }
+    check('LFO steps on level stay click-free and do modulate (' + lr.map(([n, x, d]) => n + ' ' + x.toFixed(1) + '×, depth ' + d.toFixed(1)).join('; ') + '; < 4× steady, level swing > 2×)', lr.every(([, x, d]) => x < 4 && d > 2)); }
+  // sync granulator: shrinking the grain mid-note (update path) and an LFO pitch jump do not click; the drawn steps reach the engine
+  { const sp = (a) => { const p = sine([]); Object.assign(p.params, { 'chA.mod1.type': 'sync', 'chA.mod1.mix': 1, 'chA.mod1.a': a, 'chA.mod1.b': 0.75 }); return p; };
+    const base = [{ at: 0, fn: () => eng.noteOn(57, 0.8) }]; const ref = d2(runS(sp(1), 2, base), SR, 2 * SR);
+    const shr = sp(0.05); const at = (t, fn) => ({ at: Math.round(t * SR), fn });
+    const cut = d2(runS(sp(1), 2, base.concat([at(1.2, () => eng.setPatch(shr.params, shr.meta, 'update'))])), SR, 2 * SR) / ref;
+    const jp = sp(0.6); Object.assign(jp.params, { 'lfo1.shape': 'square', 'lfo1.rate': 2, 'lfo1.dest1': 'A.pitch', 'lfo1.amt1': 0.3 }); const jump = d2(runS(jp, 2, base), SR, 2 * SR) / d2(runS(sp(0.6), 2, base), SR, 2 * SR);
+    check('Sync granulator: grain shrunk mid-note ' + cut.toFixed(1) + '×, square-LFO pitch jumps ' + jump.toFixed(1) + '× steady (< 4×)', cut < 4 && jump < 4); }
+  { const lv = (v) => { const p = sine([]); Object.assign(p.params, { 'lfo1.shape': 'drawn', 'lfo1.steps': Array(C.LFO_STEPS).fill(v), 'lfo1.dest1': 'A.level', 'lfo1.amt1': 0.8 }); const o = runS(p, 1, [{ at: 0, fn: () => eng.noteOn(57, 0.8) }]); let q = 0; for (let i = SR / 2; i < SR; i++) q += o[i] * o[i]; return Math.sqrt(q / (SR / 2)); };
+    const hi = lv(1), lo = lv(-1); check('B2 drawn steps reach the engine: all-up vs all-down steps on level (' + hi.toFixed(3) + ' vs ' + lo.toFixed(3) + ')', hi > 2 * lo); }
 }
 {
   let worst = 0; for (const p of lib) { const t0 = performance.now(); eng.measureRms(p.params, p.meta); worst = Math.max(worst, performance.now() - t0); }

@@ -787,6 +787,7 @@ var STRATA_CORE = (function () {
       } else if (e.kind === 'steps') {
         // each step moves like a continuous value (range −1…1, so noise is doubled); per-step noise from a sub-RNG keeps draws per param fixed
         if (t === 0 && noiseAmt === 0) return;
+        if (e.activeWhen && !e.activeWhen.in.includes(child.params[e.activeWhen.id])) return; // hidden shape: leave it (switching to drawn later still sounds like the default)
         const sub = mulberry32(hashInts(seed, e.index, Math.floor(u4 * 4294967296)));
         child.params[e.id] = A.map((x, i) => { const g = gaussFrom(sub(), sub()); return +clamp(x + (tgt[e.id][i] - x) * t + g * noiseAmt * 2, -1, 1).toFixed(5); });
         touched.add(e.id);
@@ -1287,7 +1288,7 @@ var STRATA_CORE = (function () {
       const P = p.params;
       if (p.designerTags.includes('Grainy') && grainy < 2) { const slot = P['chA.mod2.type'] === 'off' ? 'mod2' : P['chA.mod1.type'] === 'off' ? 'mod1' : null;
         if (slot) { grainy++; Object.assign(P, { ['chA.' + slot + '.type']: 'sync', ['chA.' + slot + '.mix']: 0.55, ['chA.' + slot + '.a']: 0.25 + 0.2 * grainy, ['chA.' + slot + '.b']: 0.75 }); } }
-      if (p.designerTags.includes('Pulsing') && pulsing < 2 && P['lfo3.dest1'] !== 'none') { pulsing++;
+      if (p.designerTags.includes('Pulsing') && !p.designerTags.includes('Chaotic') && pulsing < 2 && P['lfo3.dest1'] !== 'none') { pulsing++;
         const pat = pulsing === 1 ? [1, 0.2, 0.6, 0.2, 1, 0.2, 0.8, -0.6] : [1, 0.8, 0.4, -0.2, -0.8, -0.4, 0.3, 0.7];
         Object.assign(P, { 'lfo3.shape': 'drawn', 'lfo3.steps': Array.from({ length: LFO_STEPS }, (_, k) => pat[Math.floor(k / 4)]), 'lfo3.glide': pulsing === 1 ? 0.15 : 0.6, 'lfo3.rate': Math.min(P['lfo3.rate'], 1.2) }); }
       if (i % 4) { // variants: small deterministic offsets so 4 presets per archetype differ
@@ -1602,7 +1603,7 @@ var STRATA_DSP = (function () {
     setPatch(params, meta, mode) {
       const cp = compilePatch(params, meta, this.spec);
       // allocate sync-granulator buffers here (message handler), never in the audio callback
-      for (let c = 0; c < 3; c++) for (let m = 0; m < 2; m++) if (cp.ch[c].on && cp.ch[c].mods[m].type === 'sync') for (const v of this.voices) { const st = v.ch[c].mod[m]; if (!st.sg) st.sg = { buf: new Float32Array(2 * SYNC_BUF), w: 0, next: 0, k: 0, g: [{ on: false, pos: 0, inc: 1, age: 0, len: 1 }, { on: false, pos: 0, inc: 1, age: 0, len: 1 }] }; }
+      for (let c = 0; c < 3; c++) for (let m = 0; m < 2; m++) if (cp.ch[c].on && cp.ch[c].mods[m].type === 'sync') for (const v of this.voices) { const st = v.ch[c].mod[m]; if (!st.sg) st.sg = { buf: new Float32Array(2 * SYNC_BUF), w: 0, ph: 0, filled: 0, g: [{ pos: 0, last: 2 }, { pos: 0, last: 2 }] }; }
       const old = this.cp; this.cp = cp;
       if (!old || mode === 'hard') { for (const v of this.voices) if (v.active) v.cp = cp; return; }
       if (mode === 'update') { for (const v of this.voices) if (v.active && v.cp === old) v.cp = cp; return; }
@@ -1649,7 +1650,7 @@ var STRATA_DSP = (function () {
         for (let u = 0; u < MAX_UNISON; u++) { s.ph[u] = r(); s.uG[u] = -1; } s.uUF = null; // -1: snap to target on the first block
         s.scan = r(); s.fmC = 0; s.fmM = 0; s.fmS = 0; s.fmPrev = 0; s.gNext = 0; s.gPos = 0; s.hA = r() * 0.5; s.hB = r() * 0.5;
         for (const g of s.grains) g.on = false;
-        for (const m of s.mod) { m.ph = 0; m.hold[0] = m.hold[1] = 0; m.cnt = 0; m.lp[0] = m.lp[1] = 0; m.ci = 0; if (m.comb) m.comb.fill(0); if (m.hil) m.hil.fill(0); m.ph2 = 0; if (m.sg) { m.sg.buf.fill(0); m.sg.w = 0; m.sg.next = 0; for (const gr of m.sg.g) gr.on = false; } }
+        for (const m of s.mod) { m.ph = 0; m.hold[0] = m.hold[1] = 0; m.cnt = 0; m.lp[0] = m.lp[1] = 0; m.ci = 0; if (m.comb) m.comb.fill(0); if (m.hil) m.hil.fill(0); m.ph2 = 0; if (m.sg) { m.sg.buf.fill(0); m.sg.w = 0; m.sg.ph = 0; m.sg.filled = 0; for (const gr of m.sg.g) { gr.pos = 0; gr.last = 2; } } }
         s.f.fill(0); s.ph1.fill(0); s.fm1[0] = s.fm1[1] = 0; s.ampG = 0; s.gL = 0; s.gR = 0; s.cut = 0;
         if (from) { // jump envelopes: past first segment -> sustain point, else same relative time
           const o = from.ch[c];
@@ -1877,17 +1878,23 @@ var STRATA_DSP = (function () {
             ph += inc; ph -= Math.floor(ph); ph2 += inc2; ph2 -= Math.floor(ph2);
           }
           st.ph = ph; st.ph2 = ph2; break; }
-        case 'sync': { // pitch-synchronous re-graining: two overlapping Hann grains per (grain length / 2), read at a shifted rate
+        case 'sync': { // pitch-synchronous re-graining: two Hann grains on one phase (offsets 0 and ½, constant sum), read at a shifted rate
           const G = st.sg; if (!G) break; // buffers are allocated in setPatch, never here
           const SZ = SYNC_BUF, buf = G.buf, period = sr / Math.max(20, f0), rate = Math.pow(2, (b - 0.5) * 2);
-          const len = Math.max(32, Math.min(Math.round(period * (1 + 7 * a)), Math.floor((SZ - 64) / Math.max(1, rate)))), hop = len / 2;
+          const len = Math.max(32, Math.min(period * (1 + 7 * a), (SZ - 64) / Math.max(1, rate))), inc = 1 / len;
           for (let i = 0; i < n; i++) {
-            const xl = bL[i], xr = bR[i]; buf[G.w] = xl; buf[SZ + G.w] = xr;
-            if (--G.next <= 0) { const gr = G.g[G.k]; G.k ^= 1; gr.on = true; gr.age = 0; gr.len = len; gr.pos = G.w - len * rate - 2; if (gr.pos < 0) gr.pos += SZ; gr.inc = rate; G.next += Math.max(1, Math.round(hop)); }
+            const xl = bL[i], xr = bR[i]; buf[G.w] = xl; buf[SZ + G.w] = xr; G.filled++;
+            G.ph += inc; if (G.ph >= 1) G.ph -= 1;
             let yl = 0, yr = 0;
-            for (let k = 0; k < 2; k++) { const gr = G.g[k]; if (!gr.on) continue; const wv = 0.5 - 0.5 * Math.cos((TWO_PI * gr.age) / gr.len); const ri = gr.pos | 0, rf = gr.pos - ri, rj = (ri + 1) % SZ;
-              yl += (buf[ri] + (buf[rj] - buf[ri]) * rf) * wv; yr += (buf[SZ + ri] + (buf[SZ + rj] - buf[SZ + ri]) * rf) * wv;
-              gr.pos += gr.inc; if (gr.pos >= SZ) gr.pos -= SZ; if (++gr.age >= gr.len) gr.on = false; }
+            for (let k = 0; k < 2; k++) { const gr = G.g[k]; let p = G.ph + 0.5 * k; if (p >= 1) p -= 1;
+              if (p < gr.last) { gr.pos = G.w - len * rate - 2; if (gr.pos < 0) gr.pos += SZ; } // this grain's window just restarted at 0: latch a new read start
+              gr.last = p;
+              // keep the read head behind the write head and inside written audio (a lengthened grain can catch up when rate > 1)
+              let lag = G.w - gr.pos; if (lag < 0) lag += SZ; if (lag < 2) { gr.pos = G.w - 2; if (gr.pos < 0) gr.pos += SZ; }
+              const wv = 0.5 - 0.5 * Math.cos(TWO_PI * p); const ri = gr.pos | 0, rf = gr.pos - ri, rj = (ri + 1) % SZ;
+              const on = G.filled > lag ? 1 : 0; // nothing written there yet (first note): read silence, not stale data
+              yl += on * (buf[ri] + (buf[rj] - buf[ri]) * rf) * wv; yr += on * (buf[SZ + ri] + (buf[SZ + rj] - buf[SZ + ri]) * rf) * wv;
+              gr.pos += rate; if (gr.pos >= SZ) gr.pos -= SZ; }
             G.w = (G.w + 1) % SZ;
             bL[i] = xl + mix * (yl - xl); bR[i] = xr + mix * (yr - xr);
           }
@@ -2352,7 +2359,7 @@ function isStructural(a, b) {
 function sendPatch(patch, forceMode) {
   const params = C.applyMacros(patch);
   const mode = forceMode || (isStructural(S.lastSent, params) ? 'xfade' : 'update');
-  S.lastSent = params;
+  S.lastSent = C.deepClone(params); // a copy: edits mutate S.current in place, and the next send must compare against what the engine has
   Audio.post({ type: 'patch', params, meta: patch.meta, mode });
 }
 
@@ -2389,7 +2396,12 @@ function previewChord() {
 
 // ---------- mutation ----------
 function canMutate() { return !!S.current && targets().length > 0 && !S.busy; }
-function canRetry() { return !!S.entryId && C.histCanRetry(S.hist, S.entryId) && !S.busy && targets().length > 0; }
+function canRetry() {
+  if (!S.entryId || S.busy || !C.histCanRetry(S.hist, S.entryId)) return false;
+  const e = S.hist.entries[S.entryId];
+  if (e.kind === 'breed') return !!(e.partnerId && S.hist.entries[e.partnerId]); // breeding ignores tags; needs its partner
+  return targets().length > 0;
+}
 function randomSeed() { const a = new Uint32Array(1); (window.crypto || window.msCrypto).getRandomValues(a); return a[0]; }
 async function doMutate(opts) {
   opts = opts || {};
@@ -2399,6 +2411,7 @@ async function doMutate(opts) {
   const retryOf = opts.retry ? S.hist.entries[S.entryId] : null;
   const partnerId = opts.retry ? retryOf && retryOf.partnerId : opts.breed || null;
   const partner = partnerId ? S.hist.entries[partnerId] : null;
+  if (opts.retry && retryOf && retryOf.kind === 'breed' && !partner) { toast('The entry this was bred with is gone, so it cannot be retried.', true); return; }
   if (partnerId && !partner) { toast('The entry this was bred with is gone, so it cannot be retried.', true); return; }
   const T = partner ? C.breedTargets(partner) : targets();
   if (!T.length) { toast('No presets match the selected tags.', true); return; }
@@ -2631,18 +2644,18 @@ function renderHistory() {
   if (S.histView === 'tree') { body.append(renderTree(list)); return; }
   const wrap = h('div', { class: 'hist-list' });
   for (const e of list) {
-    wrap.append(h('div', { class: 'hrow' + (e.id === S.entryId ? ' current' : ''), tabindex: 0, role: 'button', 'aria-label': e.name, onclick: () => loadEntry(e.id), onkeydown: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); loadEntry(e.id); } else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) { ev.preventDefault(); const r = ev.currentTarget.getBoundingClientRect(); entryMenu({ clientX: r.left + 40, clientY: r.bottom, preventDefault() {} }, e); } }, oncontextmenu: (ev) => { ev.preventDefault(); entryMenu(ev, e); }, title: 'Right-click for actions' },
+    wrap.append(h('div', { class: 'hrow' + (e.id === S.entryId ? ' current' : ''), tabindex: 0, role: 'button', 'aria-label': e.name, onclick: () => loadEntry(e.id), onkeydown: (ev) => { if (ev.target !== ev.currentTarget) return; if (ev.key === 'Enter') { ev.preventDefault(); loadEntry(e.id); } else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) { ev.preventDefault(); const r = ev.currentTarget.getBoundingClientRect(); entryMenu({ clientX: r.left + 40, clientY: r.bottom, preventDefault() {} }, e); } }, oncontextmenu: (ev) => { ev.preventDefault(); entryMenu(ev, e); }, title: 'Right-click for actions' },
       h('button', { class: 'star' + (e.starred ? ' on' : ''), 'aria-label': e.starred ? 'Unstar' : 'Star', onclick: (ev) => { ev.stopPropagation(); toggleStar(e.id); } }, e.starred ? '★' : '☆'),
       h('span', null, e.name, e.edited ? h('span', { class: 'ed' }, ' · edited') : '', e.targetsHash != null && !reproducible(e) ? h('span', { class: 'ed', title: 'The library changed since this mutation; re-running it would differ' }, ' · not reproducible') : ''),
-      h('span', { class: 'meta' }, e.kind === 'load' ? 'loaded' : (e.partnerId ? '× ' + partnerName(e) + ' · ' : '') + (e.module ? e.module.replace('.', ' ') + ' · ' : '') + 'm' + Math.round(e.m * 100) + ' r' + Math.round(e.r * 100)),
+      h('span', { class: 'meta' }, e.kind === 'load' ? 'loaded' : (e.kind === 'breed' ? '× ' + partnerName(e) + ' · ' : '') + (e.module ? e.module.replace('.', ' ') + ' · ' : '') + 'm' + Math.round(e.m * 100) + ' r' + Math.round(e.r * 100)),
       h('button', { class: 'more', 'aria-label': 'Actions for ' + e.name, onclick: (ev) => { ev.stopPropagation(); const r = ev.currentTarget.getBoundingClientRect(); entryMenu({ clientX: r.left, clientY: r.bottom }, e); } }, '⋯')));
   }
   body.append(wrap);
 }
-function partnerName(e) { const p = S.hist.entries[e.partnerId]; return p ? p.name : 'deleted entry'; }
+function partnerName(e) { const p = e.partnerId && S.hist.entries[e.partnerId]; return p ? p.name : 'missing entry'; }
 // would re-running this entry's mutation give the same result? (same targets, unchanged)
 function reproducible(e) {
-  if (e.partnerId) { const p = S.hist.entries[e.partnerId]; return !!p && C.targetsHash(C.breedTargets(p)) === e.targetsHash; }
+  if (e.kind === 'breed') { const p = e.partnerId && S.hist.entries[e.partnerId]; return !!p && C.targetsHash(C.breedTargets(p)) === e.targetsHash; }
   return e.targetsHash === C.targetsHash(S.lib.filter((p) => e.targetIds.includes(p.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
 }
 function renderTree(list) {
@@ -2680,9 +2693,10 @@ function stepsEditor(id, title) {
   const setStep = (i, x) => { const a = vals().slice(); a[i] = C.validSteps([...Array(N)].map((_, k) => (k === i ? x : a[k])), e.def)[i]; S.current.params[id] = a; markEdited(); sendPatch(S.current); draw(); };
   const at = (ev) => { const r = cv.getBoundingClientRect(); return { i: Math.max(0, Math.min(N - 1, Math.floor(((ev.clientX - r.left) / r.width) * N))), v: 1 - (2 * (ev.clientY - r.top)) / r.height }; };
   let down = false, last = -1;
-  cv.addEventListener('pointerdown', (ev) => { down = true; cv.setPointerCapture(ev.pointerId); cv.focus(); const p = at(ev); sel = last = p.i; setStep(p.i, p.v); });
+  cv.addEventListener('pointerdown', (ev) => { if (ev.button !== 0) return; down = true; cv.setPointerCapture(ev.pointerId); cv.focus(); const p = at(ev); sel = last = p.i; setStep(p.i, p.v); });
   cv.addEventListener('pointermove', (ev) => { if (!down) return; const p = at(ev); const a = last < 0 ? p.i : last; for (let i = Math.min(a, p.i); i <= Math.max(a, p.i); i++) vals()[i] = Math.max(-1, Math.min(1, p.v)); sel = last = p.i; setStep(p.i, p.v); });
   cv.addEventListener('pointerup', () => { down = false; last = -1; updateHeader(); });
+  cv.addEventListener('pointercancel', () => { down = false; last = -1; });
   cv.addEventListener('keydown', (ev) => {
     const st = ev.shiftKey ? 0.25 : 0.05;
     if (ev.key === 'ArrowLeft') sel = (sel + N - 1) % N; else if (ev.key === 'ArrowRight') sel = (sel + 1) % N;
@@ -2702,7 +2716,7 @@ function entryMenu(ev, e) {
     [e.starred ? 'Unstar' : 'Star', () => toggleStar(e.id)],
     ['Rename…', async () => { const n = await promptDlg('Rename entry', e.name); if (n) { C.histRename(S.hist, e.id, n); if (e.id === S.entryId) S.current.name = e.name; persistEntry(e); renderAll(); } }],
     ['Save as preset…', () => { loadEntry(e.id); saveUserPreset(); }],
-    ...(S.current && S.entryId && e.id !== S.entryId ? [['Breed current toward this', () => doMutate({ breed: e.id })]] : []),
+    ...(S.current && e.id !== S.entryId ? [['Breed current toward this', () => doMutate({ breed: e.id })]] : []),
     ['Export lineage', () => exportLineage(e.id)],
   ]);
 }
@@ -3004,7 +3018,7 @@ async function importFile(file) {
       const map = {}; let last = null;
       for (const raw of data.entries || []) { const par = raw.parentId && map[raw.parentId] ? map[raw.parentId] : null; const patch = C.safetyPass(C.normalizePatch(raw.patch), {}, S.budget);
         const e = par ? C.histAddChild(S.hist, par.id, patch, raw) : C.histAddRoot(S.hist, Object.assign(patch, { name: raw.name }));
-        e.name = raw.name; e.patch.name = raw.name; e.starred = !!raw.starred; e.edited = !!raw.edited; if (typeof raw.base === 'string') { e.base = raw.base; e.rank = raw.rank | 0; e.n = raw.n | 0; } if (raw.presetLocks) e.presetLocks = raw.presetLocks; map[raw.id] = e; persistEntry(e); last = e; }
+        e.name = raw.name; e.patch.name = raw.name; e.starred = !!raw.starred; e.edited = !!raw.edited; if (typeof raw.base === 'string') { e.base = raw.base; e.rank = raw.rank | 0; e.n = raw.n | 0; } if (raw.presetLocks) e.presetLocks = raw.presetLocks; map[raw.id] = e; e.partnerId = raw.partnerId && map[raw.partnerId] ? map[raw.partnerId].id : null; persistEntry(e); last = e; }
       if (last) loadEntry(last.id); toast('Imported lineage (' + (data.entries || []).length + ' entries)');
     } else throw new Error('unknown file');
   } catch (err) { toast('Import failed: ' + err.message, true); }
