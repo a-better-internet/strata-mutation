@@ -278,7 +278,7 @@ All ten drafted questions and the critic's five were answered on 2026-12-30: **t
 - Still open: listening checks (A7, A22, A23, A25, A27, A30), a real MIDI controller, Firefox and Safari.
 
 
-## 13. Proposed v0.2 scope (awaiting user choice, 2026-12-31)
+## 13. v0.2 candidates (user chose E1, E3, X1 on 2026-12-31; see §14)
 v0.1 covers all five brief milestones. These are the candidates for the next phase, each with a rough size. The user picks; the chosen set becomes v0.2 IN scope with its own acceptance criteria.
 
 **Engine depth (brief §4, deferred in v0.1)**
@@ -301,3 +301,32 @@ v0.1 covers all five brief milestones. These are the candidates for the next pha
 | Item | What it adds | Size | Notes |
 |---|---|---|---|
 | O1 Import your own samples | Drop an audio file to use as a granular or sample source; stored in IndexedDB | M | Keeps the file self-contained; presets referencing a missing sample fall back to a built-in one |
+
+## 14. v0.2 scope (approved 2026-12-31)
+User picked **E1 sync granulator**, **E3 drawn LFO shape** and **X1 breed two entries**; sample import is out of v0.2. User asked for spec-then-build without a second approval stop, so the defaults below are decisions, recorded so they can be overruled.
+
+### 14.1 Sync granulator (modifier type `sync`)
+- Re-grains the channel signal in time with its pitch: two overlapping Hann grains (50 % overlap, constant-sum), retriggered every ½ grain length, where grain length = **ctl 1 → 1–8 pitch periods** and grains play back at **ctl 2 → −12…+12 semitones** (formant-style shift; the note's pitch stays). Mix as for every modifier.
+- Stereo ring buffer of 2048 samples per voice-channel-slot, allocated outside the audio callback when a patch first uses `sync` and cleared on note start; grain length capped so a grain never overtakes the write head (≈ 2000 / rate samples).
+- CPU estimate: 0.6 units (other modifiers 0.3). Control labels from the schema: grain, shift.
+- *Default chosen:* 2 factory presets tagged Grainy gain a sync granulator on a free modifier slot (designer tags unchanged).
+
+### 14.2 Drawn LFO shape
+- `drawn` joins the LFO shapes. Each LFO gets a 32-step shape (`lfoK.steps`, new schema kind `steps`, values −1…1) and a glide (`lfoK.glide`, 0 = hard steps, 1 = fully smooth), both active only when the shape is `drawn`.
+- Default steps: one sine cycle, so switching to `drawn` sounds like `sine` until edited.
+- Mutation: `steps` behaves like a continuous parameter per step: lerp toward T* with the param's jittered t, plus the usual noise from a sub-RNG seeded from the param's 4 draws (RNG consumption per param stays fixed); centroid = per-step mean.
+- Editor: a 32-bar canvas in the LFO card when the shape is `drawn`; drag to draw; keyboard: ←/→ select a step, ↑/↓ change it, focus ring.
+- *Default chosen:* 2 factory presets tagged Pulsing use a drawn shape on an LFO that already has a destination.
+
+### 14.3 Breed two history entries
+- History entry menu (right-click, ⋯, or the ContextMenu key on a row): **Breed current toward this**. Child = `safeMutate(current, [partner], m, r, current locks/layers, seed)`: the partner is the whole target set, so primary = centroid = partner; tags are ignored. Amount, Random, locks, layers, safety pass and loudness re-roll all apply as for Mutate.
+- History: kind `breed`, `partnerId`, child of the current entry, normal "M n" naming; list rows show "× partner"; the tree draws a dashed link from partner to child. Retry re-rolls with the same partner; disabled if the partner is gone. Breeding an entry with itself is not offered.
+- The "not reproducible" check for breed entries hashes the partner entry's patch.
+
+### 14.4 Acceptance criteria (v0.2)
+- [ ] B1 [auto] `sync` renders non-silent, finite audio for notes 24–108 with grain 0, 0.5, 1 and shift 0, 0.5, 1; mix 0 equals the modifier being off; changing grain length changes the spectrum.
+- [ ] B2 [auto] Drawn LFO: engine output follows the steps (glide 0 = step values, glide 1 = smooth interpolation through them); m = 0, r = 0 leaves steps identical; m = 1, r = 0 puts every step within jitter of T*; LFO layer off or the LFO locked leaves steps byte-identical; safety clamps to 32 values in −1…1; JSON round-trip; patches without steps normalize to the default.
+- [ ] B3 [auto] Breed: deterministic for a fixed seed; at m = 1, r = 0 every unlocked continuous param is within jitter of the partner; locks respected; entry stores kind `breed` and `partnerId`; Retry keeps the partner.
+- [ ] B4 [ui] Breed from the entry menu creates a `breed` child of the current entry, shows "× partner", draws the dashed tree link, and Retry works; drawn-shape editor edits steps by mouse and keyboard; both have no console errors.
+- [ ] B5 [auto] Every v0.1 automated criterion still passes (incl. A18 soak, A19, A28, click tests); sync and drawn are covered by the IMPL check.
+
