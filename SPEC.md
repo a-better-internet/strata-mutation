@@ -184,8 +184,8 @@ Safety and robustness
 - [x] A19 [auto] Safety pass is idempotent; enforces feedback/resonance/60 Hz floor/sustain ≥ 0.2/loop ≥ 20 ms; all 64 factory presets pass unchanged.
 - [x] A20 [auto] Silent child ⇒ up to 3 re-rolls; after 4 failures the parent stays loaded and history is unchanged.
 - [x] A21 [auto] CPU guard keeps every child within budget, touching only unlocked modules / maxVoices, and logs a note.
-- [ ] A22 [manual, user-verified] Holding a chord with Hold on and pressing Mutate 20× gives 150 ms crossfades, no clicks, no retrigger of slow attacks.
-- [ ] A23 [manual, user-verified] Note-off follows release with no clicks at 16 voices; voice stealing is click-free (milestone 1).
+- [ ] A22 [manual, user-verified] *(automated proxy passes: patch crossfade onset 0.02, see tests/run.mjs; listening still open)* Holding a chord with Hold on and pressing Mutate 20× gives 150 ms crossfades, no clicks, no retrigger of slow attacks.
+- [ ] A23 [manual, user-verified] *(automated proxy passes: note-off, retrigger, voice steal and unison thinning onsets ≤ 0.06 vs 0.95 for a hard cut; listening still open)* Note-off follows release with no clicks at 16 voices; voice stealing is click-free (milestone 1).
 - [x] A24 [ui] App loads with no console errors; works when IndexedDB, Web MIDI or localStorage are unavailable (banner shown, in-memory fallback).
 - [ ] A25 [manual, user-verified] 16 voices of a 3-channel granular patch with Haze stay under ~40% of one core (Chrome performance panel, 2020-era laptop); no dropouts.
 
@@ -195,10 +195,10 @@ Engine, library, I/O
 - [x] A28 [auto] 64 factory presets; each has 6 designer tags (≤2 per group, no contradictory pair) and correct derived Source tags; all 234 cross-group descriptive pairs return ≥ 3; every Source × descriptive pair returns ≥ 2; every compatible same-group pair returns ≥ 1.
 - [x] A29 [auto] JSON export → import round-trips presets, banks and history lineages; unknown/missing ids are normalized.
 - [ ] A30 [ui+manual] WAV render (24-bit, chosen voicing and length + tail) downloads, is deterministic for a fixed seed, and sounds like live playback. *(Download + 24-bit header checked headless; determinism tested in Node; "sounds like live" is user-verified.)*
-- [x] A31 [ui] QWERTY, on-screen keyboard and Web MIDI (velocity, CC64 sustain, CC1 → Macro 1) play notes; shortcuts do not fire while typing. *(QWERTY + typing guard tested headless; Web MIDI needs a real device: user-verified.)*
+- [x] A31 [ui] QWERTY, on-screen keyboard and Web MIDI (velocity, CC64 sustain, CC1 → Macro 1) play notes; shortcuts do not fire while typing. *(QWERTY, typing guard and Web MIDI tested headless; MIDI through a simulated device: velocity, note-off, velocity-0 note-off, CC64, CC1, aftertouch, CC123, hot-plug. A real device is still user-verified.)*
 - [x] A33 [auto] Mutate latency: from press to the new patch sounding < 250 ms on a 2020-era laptop (loudness check renders 0.5 s of 3 voices, pre-FX, in the Worker); fallback if the Worker fails: estimate + limiter.
 - [x] A34 [ui] Opens and plays from `file://` in Chromium.
-- [ ] A32 [ui] *(Screenshots at 1280×720 and grayscale lock grid pass; knobs, chips, history rows and envelope canvas are keyboard-operable; a full tab-order audit is still open.)* Layout usable at 1280×720; all controls keyboard reachable with focus rings; lock states distinguishable in grayscale screenshot.
+- [x] A32 [ui] *(Tab-order audit in tests/ui.cjs: every visible control on Browse, Patch and Modulate is reached by Tab and shows a focus ring; the on-screen keyboard is one tab stop with arrow/Enter play.)* Layout usable at 1280×720; all controls keyboard reachable with focus rings; lock states distinguishable in grayscale screenshot.
 
 ## 10. Decision log
 
@@ -250,6 +250,11 @@ Engine, library, I/O
 | Every loaded or imported patch passes the safety pass; the root history entry stores the preset's locks for Reset | SPEC §4 and A15 (reviewer) | 2026-12-30 |
 | A generation counter discards mutation results that finish after a load, history navigation or clear | Async races could overwrite a newly loaded patch (reviewer) | 2026-12-30 |
 | Bus leveler (3:1 above −4.4 dBFS, 10 ms / 0.8 s) between the FX and the limiter | Even with peak-aware loudness gain, Haze/delay/reverb build-up over a 2 s hold pushed 4/100 soak children over 0 dBFS pre-limiter; the leveler brings it to 1/100 (A18 allows 1%) | 2026-12-30 |
+| The engine takes the schema's option lists and safety caps as a constructor argument (`dspSpec()`) and refuses to start without them | CLAUDE.md single-source rule; the worklet and Worker cannot see the core, so the spec is serialized into their source at load | 2026-12-31 |
+| Haze pitch ratios are parsed from the option text ('+7', '+12/+24') | Removes the last DSP-side copy of an option list | 2026-12-31 |
+| Unison layout always follows the patch; the runtime guard only fades voices out over 20 ms (centre voice kept, outermost thinned first) | Re-laying out unison on a quality change jumped detune, pan and level and clicked | 2026-12-31 |
+| Click detection is automated by rendering each event with and without it (same seed) and measuring how much of the difference appears in the first 32 samples | Peak or difference-based detectors could not see a hard cut on bright pads; this one scores 0.95 for a hard cut and ≤ 0.06 for every ramped event | 2026-12-31 |
+| On-screen keyboard is one tab stop (arrows choose, Enter plays) instead of 48 | Keeps the tab order short; QWERTY stays the main keyboard path | 2026-12-31 |
 
 ## 11. Open questions for the user
 
@@ -257,10 +262,10 @@ All ten drafted questions and the critic's five were answered on 2026-12-30: **t
 
 ## 12. Open after v0.1 build (2026-12-30)
 - Manual, user-verified criteria not yet checked: A7 (listening direction test), A22/A23 (clicks under crossfade and stealing), A25 (CPU on a 2020-era laptop), A27 (archetypes sound finished), A30 "sounds like live".
-- Web MIDI (velocity, CC64, CC1, aftertouch) is implemented but untested: headless Chromium has no MIDI device.
+- ~~Web MIDI untested~~ → tested with a simulated device (2026-12-31); a real controller is still user-verified.
 - Firefox and Safari not tested; only headless Chromium (http and file://).
-- Single-source rule is partly broken: the DSP block repeats some option lists and safety caps from the schema (it runs in the worklet, which cannot see the core). Next step: pass those tables to the worklet from the schema at load.
-- Keyboard: knobs, chips, buttons, history rows and the envelope canvas are operable; a full tab-order/focus audit of every page is still open.
-- CPU-guard unison thinning takes effect mid-note and may click; a lowered polyphony is now recomputed per safety pass.
+- ~~Single-source rule partly broken~~ → fixed (2026-12-31): `STRATA_CORE.dspSpec()` hands every option list and safety cap to the engine; modifier control labels and the LFO card layout come from the schema.
+- ~~Tab-order/focus audit~~ → done and automated (2026-12-31).
+- ~~Unison thinning clicks~~ → fixed (2026-12-31): onset 0.427 → 0.004.
 - Reviewer's alternative (not adopted for v0.1): immutable history entries plus one pure `effective(patch, overrides, fineOffsets, macros)` function, which would remove the remaining edit/Fine Tuning/lock interplay at the cost of a history format change.
 
