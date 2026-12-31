@@ -86,6 +86,28 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   const st2 = await page.evaluate(() => window.__strata.Audio.stats);
   ok('20 mutations while holding a chord: still sounding, no NaN resets', st2.rms > 0.0005 && !st2.nan, 'rms ' + st2.rms.toFixed(4) + ' load ' + (st2.load * 100).toFixed(0) + '% voices ' + st2.voices);
   await page.screenshot({ path: path.join(out, '07-after-20.png') });
+  // on-screen keyboard is one tab stop: arrows move the cursor, Enter plays while held
+  await page.keyboard.press('Space'); // Hold off
+  await page.focus('#keyboard'); await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowUp');
+  await page.keyboard.down('Enter'); await page.waitForTimeout(150);
+  const kd = await page.evaluate(() => [...document.querySelectorAll('#keyboard .down')].map((k) => +k.dataset.n));
+  await page.keyboard.up('Enter'); await page.waitForTimeout(100);
+  const ku = await page.evaluate(() => document.querySelectorAll('#keyboard .down').length);
+  ok('A32 on-screen keyboard: arrows choose a key (C#5), Enter plays while held', kd.includes(73) && ku === 0, 'down ' + kd + ', after ' + ku);
+  // focus audit: every visible control on each page is reached by Tab and shows a focus ring
+  for (const pg of ['browse', 'patch', 'modulate']) {
+    await page.click('nav.tabs button[data-page=' + pg + ']'); await page.waitForTimeout(250); await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    const want = await page.evaluate(() => [...document.querySelectorAll('button, select, input, textarea, [tabindex], canvas')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled && el.tabIndex >= 0 && !el.closest('dialog:not([open])') && getComputedStyle(el).visibility !== 'hidden'; }).length);
+    const seen = new Set(); let noRing = 0;
+    for (let i = 0; i < 1000; i++) {
+      await page.keyboard.press('Tab');
+      const f = await page.evaluate((i) => { const el = document.activeElement; if (!el || el === document.body) return null; if (!el.dataset.fa) el.dataset.fa = String(i); const cs = getComputedStyle(el); return { id: el.dataset.fa, ring: (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== 'none' }; }, i);
+      if (!f) continue; if (seen.has(f.id)) break; seen.add(f.id); if (!f.ring) noRing++;
+    }
+    ok('A32 ' + pg + ' page: all ' + want + ' controls reached by Tab, all with a focus ring', seen.size === want && noRing === 0, seen.size + ' reached, ' + noRing + ' without ring');
+    await page.evaluate(() => document.querySelectorAll('[data-fa]').forEach((el) => delete el.dataset.fa));
+  }
+  await page.click('nav.tabs button[data-page=browse]');
   // grayscale check screenshot of the lock grid
   await page.evaluate(() => { document.body.style.filter = 'grayscale(1)'; });
   await page.locator('#lockGrid').screenshot({ path: path.join(out, '08-lockgrid-gray.png') });
@@ -102,6 +124,39 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   ok('A24 works without IndexedDB / MIDI / localStorage (banner shown, in-memory history)', err2.length === 0 && (await p2.isVisible('.banner')), err2.join(' | '));
   await p2.screenshot({ path: path.join(out, '09-no-storage.png') });
   await b2.close();
+  // third run: a simulated Web MIDI device (headless Chromium has none)
+  const b3 = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] }); const p3 = await b3.newPage({ viewport: { width: 1280, height: 720 } });
+  const err3 = []; p3.on('pageerror', (e) => err3.push(e.message));
+  await p3.addInitScript(() => {
+    const mkInput = (id) => ({ id, name: 'Fake ' + id, type: 'input', state: 'connected', onmidimessage: null });
+    const inputs = new Map([['in1', mkInput('in1')]]); const acc = { inputs, outputs: new Map(), onstatechange: null, sysexEnabled: false };
+    navigator.requestMIDIAccess = () => Promise.resolve(acc);
+    window.__midi = { send: (bytes, id) => { const i = inputs.get(id || 'in1'); if (i && i.onmidimessage) i.onmidimessage({ data: new Uint8Array(bytes) }); }, plug: (id) => { inputs.set(id, mkInput(id)); if (acc.onstatechange) acc.onstatechange({ port: inputs.get(id) }); } };
+  });
+  await p3.goto(url); await p3.waitForTimeout(400); await p3.click('#startBtn');
+  await p3.waitForFunction(() => window.__strata && window.__strata.Audio.ready && window.__strata.S.midiInputs === 1, null, { timeout: 15000 });
+  await p3.evaluate(() => { const A = window.__strata.Audio; window.__posts = []; const o = A.post.bind(A); A.post = (m) => { if (m.type !== 'patch') window.__posts.push(m); o(m); }; });
+  const midi = (bytes, id) => p3.evaluate(([b, i]) => window.__midi.send(b, i), [bytes, id]);
+  await midi([0x90, 60, 100]); await midi([0x90, 64, 30]); await p3.waitForTimeout(300);
+  const st3 = await p3.evaluate(() => ({ posts: window.__posts, down: [...document.querySelectorAll('#keyboard .down')].map((k) => +k.dataset.n), rms: window.__strata.Audio.stats.rms }));
+  const ons = st3.posts.filter((m) => m.type === 'on');
+  ok('A31 MIDI note-on plays with velocity (100 → ' + (ons[0] && ons[0].vel.toFixed(3)) + ', 30 → ' + (ons[1] && ons[1].vel.toFixed(3)) + ') and lights the keys', ons.length === 2 && Math.abs(ons[0].vel - 100 / 127) < 1e-6 && Math.abs(ons[1].vel - 30 / 127) < 1e-6 && st3.down.includes(60) && st3.down.includes(64));
+  await midi([0x80, 60, 0]); await midi([0x90, 64, 0]); await p3.waitForTimeout(100);
+  const offs = await p3.evaluate(() => ({ offs: window.__posts.filter((m) => m.type === 'off').map((m) => m.note), down: document.querySelectorAll('#keyboard .down').length }));
+  ok('A31 MIDI note-off and note-on with velocity 0 release the notes', offs.offs.includes(60) && offs.offs.includes(64) && offs.down === 0);
+  await midi([0xb0, 64, 127]); await midi([0xb0, 64, 0]);
+  const sus = await p3.evaluate(() => window.__posts.filter((m) => m.type === 'sustain').map((m) => m.on));
+  ok('A31 CC64 sustain pedal down/up', JSON.stringify(sus) === '[true,false]');
+  await midi([0xb0, 1, 64]); await midi([0xd0, 127]); await p3.waitForTimeout(100);
+  const mac = await p3.evaluate(() => [window.__strata.S.current.params['macro1.value'], window.__strata.S.current.params['macro2.value']]);
+  ok('A31 CC1 → Macro 1 (' + mac[0].toFixed(3) + '), aftertouch → Macro 2 (' + mac[1].toFixed(3) + ')', Math.abs(mac[0] - 64 / 127) < 1e-6 && Math.abs(mac[1] - 1) < 1e-6);
+  await p3.evaluate(() => window.__midi.plug('in2')); await p3.waitForTimeout(100);
+  await midi([0x90, 67, 90], 'in2'); await p3.waitForTimeout(100);
+  const hot = await p3.evaluate(() => ({ n: window.__strata.S.midiInputs, on: window.__posts.some((m) => m.type === 'on' && m.note === 67) }));
+  ok('A31 a MIDI device plugged in later is picked up', hot.n === 2 && hot.on);
+  await midi([0xb0, 123, 0]); ok('MIDI all-notes-off (CC123)', await p3.evaluate(() => window.__posts.some((m) => m.type === 'allOff')));
+  ok('MIDI run: no page errors', err3.length === 0, err3.join(' | '));
+  await b3.close();
   console.log(fails ? fails + ' UI checks failed' : 'all UI checks passed');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

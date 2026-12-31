@@ -240,7 +240,8 @@ console.log('Schema: ' + C.SCHEMA.length + ' params, ' + C.MODULES.length + ' lo
 }
 // ---------- DSP: A26, A33, A18 ----------
 const SR = 48000;
-const eng = new D.StrataEngine(SR, 1);
+const eng = new D.StrataEngine(SR, 1, C.dspSpec());
+check("Single source: engine refuses to start without the schema spec; Haze ratios parsed from option text", (() => { try { new D.StrataEngine(SR, 1); return false; } catch (e) { return true; } })() && eq(D.hazeRatios("+12/+24"), [2, 2, 4]) && Math.abs(D.hazeRatios("+7")[0] - 1.4983) < 1e-4);
 function renderPatch(p, holdSec, tailSec) { eng.reset(7); eng.setPatch(C.applyMacros(p), p.meta, 'hard'); return eng.renderChord([48, 55, 64], holdSec, tailSec, { vel: 0.8 }); }
 const rmsOf = (L, R, a, b) => { let s = 0; for (let i = a; i < b; i++) s += L[i] * L[i] + R[i] * R[i]; return Math.sqrt(s / (2 * Math.max(1, b - a))); };
 const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]) || !isFinite(R[i])) return false; return true; };
@@ -270,6 +271,28 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
 {
   const p = lib[9]; const r1 = renderPatch(p, 1, 0.5); const a = Float32Array.from(r1.L); eng.noteOn(60, 1); const junk = new Float32Array(4800); eng.process(junk, junk.slice(), 4800); const r2 = renderPatch(p, 1, 0.5);
   check('A30 offline render is deterministic across repeated renders', a.every((x, i) => x === r2.L[i]));
+}
+{
+  // A22/A23 proxy: render each scenario with and without the event (same seed) and look at how fast the difference appears.
+  // A click puts most of the change into the first 32 samples (ratio ≈ 1); a ramped change grows gradually.
+  const B = 128;
+  function runEv(p, secs, events) { eng.reset(7); eng.bypassFx = true; eng.setPatch(C.applyMacros(p), p.meta, 'hard'); const N = Math.round(secs * SR), out = new Float32Array(N), l = new Float32Array(B), r = new Float32Array(B);
+    for (let t = 0; t < N; t += B) { for (const ev of events) if (ev.at >= t && ev.at < t + B) ev.fn(); eng.process(l, r, B); out.set(l.subarray(0, Math.min(B, N - t)), t); } eng.bypassFx = false; eng.quality = 1; return out; }
+  function onset(p, base, ev) { const a = runEv(p, 1.2, base), b = runEv(p, 1.2, base.concat([ev])); let m1 = 0, m2 = 0; for (let i = ev.at; i < ev.at + 0.05 * SR; i++) { const d = Math.abs(b[i] - a[i]); if (i < ev.at + 32 && d > m1) m1 = d; if (d > m2) m2 = d; } return m2 > 1e-6 ? m1 / m2 : 0; }
+  const at = SR; const wt = C.deepClone(lib.find((p) => p.params['chA.osc.mode'] === 'wavetable'));
+  for (const c of 'ABC') wt.params['ch' + c + '.filter.type'] = 'off'; // no filter to hide a step
+  wt.params['chA.osc.wt.unison'] = 7; wt.params['chA.osc.wt.detune'] = 25;
+  const one = [{ at: 0, fn: () => eng.noteOn(57, 0.8) }]; const w4 = C.deepClone(wt); w4.meta.maxVoices = 4;
+  const res = {
+    'unison thinning': onset(wt, one, { at, fn: () => { eng.quality = 0.3; } }),
+    'voice steal': onset(w4, [48, 52, 55, 59].map((n, k) => ({ at: k * 2000, fn: () => eng.noteOn(n, 0.8) })), { at, fn: () => eng.noteOn(62, 0.8) }),
+    'patch crossfade': onset(wt, [48, 55, 64].map((n) => ({ at: 0, fn: () => eng.noteOn(n, 0.8) })), { at, fn: () => eng.setPatch(C.applyMacros(lib[20]), lib[20].meta, 'xfade') }),
+    'retrigger': onset(wt, one, { at, fn: () => eng.noteOn(57, 0.8) }),
+    'note-off': onset(wt, one, { at, fn: () => eng.noteOff(57) }),
+  };
+  const hard = onset(wt, one, { at, fn: () => { for (const v of eng.voices) v.active = false; } });
+  check('A22/A23 proxy: no clicks on unison thinning, voice steal, crossfade, retrigger, note-off (' + Object.entries(res).map(([k, v]) => k + ' ' + v.toFixed(3)).join(', ') + '; all < 0.15)', Object.values(res).every((v) => v < 0.15));
+  check('Click detector sanity: a hard voice cut is detected (' + hard.toFixed(2) + ' > 0.5)', hard > 0.5);
 }
 {
   let worst = 0; for (const p of lib) { const t0 = performance.now(); eng.measureRms(p.params, p.meta); worst = Math.max(worst, performance.now() - t0); }

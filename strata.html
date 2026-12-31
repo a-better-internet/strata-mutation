@@ -144,7 +144,9 @@ svg.tree line { stroke: var(--border); stroke-width: 1.5; }
 footer { background: var(--panel); border-top: 1px solid var(--border); padding: 6px 16px 8px; display: flex; gap: 12px; align-items: stretch; }
 .kb-side { display: flex; flex-direction: column; gap: 4px; justify-content: center; min-width: 120px; }
 .kb-side .row2 { display: flex; gap: 4px; align-items: center; }
-#keyboard { position: relative; flex: 1; height: 84px; user-select: none; touch-action: none; }
+#keyboard { position: relative; flex: 1; height: 84px; user-select: none; touch-action: none; border-radius: var(--r); }
+#keyboard:focus-visible { outline: 2px solid var(--accent-h); outline-offset: 2px; }
+#keyboard:focus-visible [data-n].cursor { box-shadow: inset 0 -8px 0 var(--accent-h); }
 .wk, .bk { position: absolute; top: 0; border-radius: 0 0 4px 4px; }
 .wk { background: #d9d6e0; border: 1px solid #0f0e13; height: 100%; }
 .bk { background: #1a1820; border: 1px solid #000; height: 58%; z-index: 2; }
@@ -241,7 +243,7 @@ dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 1
       <div class="row2"><button id="octDown" aria-label="Octave down (Z)">−</button><span class="mono" id="octLbl">C3</span><button id="octUp" aria-label="Octave up (X)">+</button></div>
       <div class="row2"><span id="kMod"></span></div>
     </div>
-    <div id="keyboard" aria-label="On-screen keyboard"></div>
+    <div id="keyboard" tabindex="0" role="group" aria-label="On-screen keyboard: arrow keys choose a key, Enter plays it"></div>
   </footer>
 </div>
 <div id="startOverlay"><div class="box">
@@ -286,6 +288,8 @@ var STRATA_CORE = (function () {
   const SAMPLES = ['Air', 'Glass', 'Vocal', 'Breath'];
   const GRAIN_SOURCES = ['Air', 'Glass', 'Vocal', 'Breath', 'Table'];
   const MOD_TYPES = ['off', 'ring', 'am', 'tanh', 'fold', 'crush', 'shift', 'comb'];
+  // what ctl 1 / ctl 2 mean for each modifier type (UI labels; the DSP reads a and b)
+  const MOD_CTL_LABELS = { ring: ['ratio', 'offset'], am: ['rate', 'depth'], tanh: ['drive', 'tone'], fold: ['drive', 'bias'], crush: ['bits', 'rate div'], shift: ['shift', 'spread'], comb: ['pitch', 'feedback'] };
   const FILTER_TYPES = ['off', 'lp12', 'lp24', 'bp12', 'bp24', 'hp12', 'hp24', 'notch', 'formant', 'phaser'];
   const LFO_SHAPES = ['sine', 'tri', 'saw', 'square', 's&h', 'smooth'];
   const ENV_TARGETS = ['none', 'pitch', 'osc', 'mod1', 'pan'];
@@ -797,6 +801,13 @@ var STRATA_CORE = (function () {
     return { child, report };
   }
 
+  // ---------- schema facts the DSP needs (single source: the engine never hard-codes options or caps) ----------
+  function dspSpec() {
+    const options = {}, caps = {};
+    for (const e of SCHEMA) { if (e.options) options[e.id] = e.options.slice(); if (e.safety && e.safety.max != null) caps[e.id] = e.safety.max; }
+    return { options, caps, tables: TABLES.slice(), samples: SAMPLES.slice() };
+  }
+
   // ---------- safety pass (SPEC §5.6, non-audio part) ----------
   function estimateCost(patch) {
     const P = patch.params; let voice = 0;
@@ -1246,10 +1257,10 @@ var STRATA_CORE = (function () {
 
   return {
     TAG_GROUPS, DESCRIPTIVE_GROUPS, CONTRADICTIONS, TAG_GROUP_OF, isContradiction, CHANNELS, CH_MODULES, FX_MODULES, MODULES, OSC_MODES, TABLES, SAMPLES,
-    MOD_TYPES, FILTER_TYPES, LFO_DESTS, ENV_TARGETS, HAZE_PITCH, SCHEMA, BY_ID, PARAMS_OF_MODULE, DEFAULT_FOCUS, CPU_BUDGET, MAX_ENV_POINTS, LFOS, MACROS, MACRO_SLOTS,
+    MOD_TYPES, MOD_CTL_LABELS, FILTER_TYPES, LFO_DESTS, ENV_TARGETS, HAZE_PITCH, SCHEMA, BY_ID, PARAMS_OF_MODULE, DEFAULT_FOCUS, CPU_BUDGET, MAX_ENV_POINTS, LFOS, MACROS, MACRO_SLOTS,
     mulberry32, hashInts, hashString, clamp, lerp, smoothstep, deepClone, norm, denorm, formatValue, roundStep, sanitizeValue,
     validCurve, blendCurve, averageCurves, curveTimes, newPatch, normalizePatch, isModuleInactive, isParamActive, switchOf, channelOf, deriveSourceTags, presetTags,
-    filterLibrary, targetsHash, centroid, effectiveTarget, mutate, safetyPass, estimateCost, fixAmpEnv, lockedSetOf, onlyModuleUnlocked, safeMutate, TARGET_RMS, SILENT_RMS, gainFor,
+    dspSpec, filterLibrary, targetsHash, centroid, effectiveTarget, mutate, safetyPass, estimateCost, fixAmpEnv, lockedSetOf, onlyModuleUnlocked, safeMutate, TARGET_RMS, SILENT_RMS, gainFor,
     baseName, createHistory, histList, histChildren, histIsLeaf, histAddRoot, histAddChild, histCanRetry, histRetry, histRename, histClear, histLineage, histRestore,
     applyMacros, FINE_TUNING, applyFineTune, buildFactory, FACTORY_NAMES,
   };
@@ -1270,9 +1281,12 @@ var STRATA_DSP = (function () {
   const MAX_VOICES = 32, MAX_UNISON = 7, MAX_GRAINS = 12, HAZE_GRAINS = 24;
   const HIL_A = [0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737].map((c) => c * c);
   const HIL_B = [0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278].map((c) => c * c);
-  const HAZE_RATIOS = { '0': [1], '+5': [1.3348], '+7': [1.4983], '+12': [2], '-12': [0.5], '+12/+24': [2, 2, 4] };
-  const TABLE_NAMES = ['Silk', 'Glass', 'Choir', 'Hollow', 'Metal', 'Organ'];
-  const SAMPLE_NAMES = ['Air', 'Glass', 'Vocal', 'Breath'];
+  // unison keep-priority: centre voice first, then alternate outward, outermost voices are thinned first
+  const UNISON_ORDER = [[]];
+  for (let U = 1; U <= 7; U++) { const c = (U - 1) / 2; const idx = [...Array(U).keys()].sort((a, b) => Math.abs(a - c) - Math.abs(b - c) || a - b); const rank = new Array(U); idx.forEach((u, k) => { rank[u] = k; }); UNISON_ORDER.push(rank); }
+  const UG0 = new Float64Array(7), UG1 = new Float64Array(7);
+  // Haze pitch option text ('+7', '+12/+24') → grain ratios; a stack weights its first interval twice
+  function hazeRatios(txt) { const r = String(txt).split('/').map((x) => Math.pow(2, (parseFloat(x) || 0) / 12)); return r.length > 1 ? [r[0]].concat(r) : r; }
 
   function rngOf(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -1423,31 +1437,34 @@ var STRATA_DSP = (function () {
   }
 
   // ---------- patch compile ----------
-  function compilePatch(P, meta) {
-    const g = (k) => P[k];
+  // spec = STRATA_CORE.dspSpec(): option lists and safety caps, straight from the schema
+  function compilePatch(P, meta, spec) {
+    const caps = spec.caps, opts = spec.options;
+    const g = (k) => { const v = P[k]; const c = caps[k]; return c != null && v > c ? c : v; };
+    const ix = (k) => Math.max(0, opts[k].indexOf(P[k]));
     const ch = ['A', 'B', 'C'].map((c) => {
       const p = 'ch' + c + '.';
       const mods = ['mod1', 'mod2'].map((m) => ({ type: g(p + m + '.type'), mix: g(p + m + '.mix'), a: g(p + m + '.a'), b: g(p + m + '.b') }));
       return {
         on: !!g(p + 'amp.on'), mode: g(p + 'osc.mode'), coarse: g(p + 'osc.coarse'), fine: g(p + 'osc.fine'),
-        wt: { table: Math.max(0, TABLE_NAMES.indexOf(g(p + 'osc.wt.table'))), pos: g(p + 'osc.wt.pos'), scan: g(p + 'osc.wt.scan'), sweep: g(p + 'osc.wt.sweep'), unison: g(p + 'osc.wt.unison'), detune: g(p + 'osc.wt.detune'), spread: g(p + 'osc.wt.spread') },
-        fm: { ratio: g(p + 'osc.fm.ratio'), index: g(p + 'osc.fm.index'), fb: Math.min(0.85, g(p + 'osc.fm.feedback')), beat: g(p + 'osc.fm.beat'), sub: g(p + 'osc.fm.sub') },
-        gr: { src: g(p + 'osc.gr.source'), table: Math.max(0, TABLE_NAMES.indexOf(g(p + 'osc.gr.table'))), pos: g(p + 'osc.gr.pos'), scan: g(p + 'osc.gr.scan'), size: g(p + 'osc.gr.size'), density: Math.min(80, g(p + 'osc.gr.density')), pspray: g(p + 'osc.gr.pitchSpray'), sspray: g(p + 'osc.gr.posSpray'), win: Math.max(0, ['hann', 'tri', 'tukey'].indexOf(g(p + 'osc.gr.window'))), rev: g(p + 'osc.gr.reverse') },
-        smp: { src: Math.max(0, SAMPLE_NAMES.indexOf(g(p + 'osc.smp.source'))), a: g(p + 'osc.smp.loopA'), b: g(p + 'osc.smp.loopB'), len: g(p + 'osc.smp.len'), xf: g(p + 'osc.smp.xfade'), rate: g(p + 'osc.smp.rate'), morph: g(p + 'osc.smp.morph') },
+        wt: { table: ix(p + 'osc.wt.table'), pos: g(p + 'osc.wt.pos'), scan: g(p + 'osc.wt.scan'), sweep: g(p + 'osc.wt.sweep'), unison: g(p + 'osc.wt.unison'), detune: g(p + 'osc.wt.detune'), spread: g(p + 'osc.wt.spread') },
+        fm: { ratio: g(p + 'osc.fm.ratio'), index: g(p + 'osc.fm.index'), fb: g(p + 'osc.fm.feedback'), beat: g(p + 'osc.fm.beat'), sub: g(p + 'osc.fm.sub') },
+        gr: { src: g(p + 'osc.gr.source'), srcIdx: spec.samples.indexOf(g(p + 'osc.gr.source')), table: ix(p + 'osc.gr.table'), pos: g(p + 'osc.gr.pos'), scan: g(p + 'osc.gr.scan'), size: g(p + 'osc.gr.size'), density: g(p + 'osc.gr.density'), pspray: g(p + 'osc.gr.pitchSpray'), sspray: g(p + 'osc.gr.posSpray'), win: ix(p + 'osc.gr.window'), rev: g(p + 'osc.gr.reverse') },
+        smp: { src: ix(p + 'osc.smp.source'), a: g(p + 'osc.smp.loopA'), b: g(p + 'osc.smp.loopB'), len: g(p + 'osc.smp.len'), xf: g(p + 'osc.smp.xfade'), rate: g(p + 'osc.smp.rate'), morph: g(p + 'osc.smp.morph') },
         mods,
-        flt: { type: g(p + 'filter.type'), cutoff: g(p + 'filter.cutoff'), res: Math.min(0.97, g(p + 'filter.res')), key: g(p + 'filter.key'), env: g(p + 'filter.env'), vowel: g(p + 'filter.vowel'), stages: g(p + 'filter.stages') },
-        amp: { level: Math.min(0.9, g(p + 'amp.level')), pan: g(p + 'amp.pan'), width: g(p + 'amp.width'), vel: g(p + 'amp.vel'), drift: g(p + 'amp.drift') },
+        flt: { type: g(p + 'filter.type'), cutoff: g(p + 'filter.cutoff'), res: g(p + 'filter.res'), key: g(p + 'filter.key'), env: g(p + 'filter.env'), vowel: g(p + 'filter.vowel'), stages: g(p + 'filter.stages') },
+        amp: { level: g(p + 'amp.level'), pan: g(p + 'amp.pan'), width: g(p + 'amp.width'), vel: g(p + 'amp.vel'), drift: g(p + 'amp.drift') },
         envAmp: compileEnv(g(p + 'env.amp')), envFlt: compileEnv(g(p + 'env.filter')), envMod: compileEnv(g(p + 'env.mod')), modTarget: g(p + 'env.modTarget'), modAmt: g(p + 'env.modAmt'),
       };
     });
-    const lfo = [1, 2, 3, 4].map((k) => { const p = 'lfo' + k + '.'; return { shape: ['sine', 'tri', 'saw', 'square', 's&h', 'smooth'].indexOf(g(p + 'shape')), rate: g(p + 'rate'), voice: g(p + 'mode') === 'voice', fade: g(p + 'fade'), d: [destIndex(g(p + 'dest1')), destIndex(g(p + 'dest2'))], a: [g(p + 'amt1'), g(p + 'amt2')] }; });
+    const lfo = [1, 2, 3, 4].map((k) => { const p = 'lfo' + k + '.'; return { shape: ix(p + 'shape'), rate: g(p + 'rate'), voice: g(p + 'mode') === 'voice', fade: g(p + 'fade'), d: [destIndex(g(p + 'dest1')), destIndex(g(p + 'dest2'))], a: [g(p + 'amt1'), g(p + 'amt2')] }; });
     const f = (k) => g('fx.' + k);
     const fx = {
       drift: { on: !!f('drift.on'), mix: f('drift.mix'), center: f('drift.center'), spread: f('drift.spread'), rate: f('drift.rate'), depth: f('drift.depth'), peaks: f('drift.peaks') | 0, tilt: f('drift.tilt') },
-      haze: { on: !!f('haze.on'), mix: f('haze.mix'), size: f('haze.size'), density: f('haze.density'), pitch: f('haze.pitch'), spray: f('haze.spray'), fb: Math.min(0.8, f('haze.feedback')), damp: f('haze.damp'), freeze: !!f('haze.freeze') },
+      haze: { on: !!f('haze.on'), mix: f('haze.mix'), size: f('haze.size'), density: f('haze.density'), pitch: f('haze.pitch'), spray: f('haze.spray'), fb: f('haze.feedback'), ratios: hazeRatios(f('haze.pitch')), damp: f('haze.damp'), freeze: !!f('haze.freeze') },
       chorus: { on: !!f('chorus.on'), mix: f('chorus.mix'), rate: f('chorus.rate'), depth: f('chorus.depth') },
-      delay: { on: !!f('delay.on'), mix: f('delay.mix'), time: f('delay.time'), fb: Math.min(0.7, f('delay.feedback')), tone: f('delay.tone'), wobble: f('delay.wobble') },
-      reverb: { on: !!f('reverb.on'), mix: f('reverb.mix'), size: f('reverb.size'), decay: Math.min(12, f('reverb.decay')), damp: f('reverb.damp') },
+      delay: { on: !!f('delay.on'), mix: f('delay.mix'), time: f('delay.time'), fb: f('delay.feedback'), tone: f('delay.tone'), wobble: f('delay.wobble') },
+      reverb: { on: !!f('reverb.on'), mix: f('reverb.mix'), size: f('reverb.size'), decay: f('reverb.decay'), damp: f('reverb.damp') },
     };
     return { ch, lfo, fx, master: g('master.level'), normGain: (meta && meta.normGain) || 1, maxVoices: Math.min(16, (meta && meta.maxVoices) || 16) };
   }
@@ -1471,8 +1488,9 @@ var STRATA_DSP = (function () {
 
   // ---------- engine ----------
   class StrataEngine {
-    constructor(sr, seed) {
-      this.sr = sr; this.src = buildSources(); this.cp = null; this.measure = false; this.bypassFx = false;
+    constructor(sr, seed, spec) {
+      if (!spec || !spec.options) throw new Error('StrataEngine needs the schema spec (STRATA_CORE.dspSpec())');
+      this.spec = spec; this.sr = sr; this.src = buildSources(); this.cp = null; this.measure = false; this.bypassFx = false;
       this.quality = 1; this.voices = []; this.noteCounter = 0; this.sustainPedal = false; this.nanResets = 0;
       this.peak = 0; this.rms = 0; this.maxReduction = 0; this.prePeak = 0; this.grains = 0;
       for (let i = 0; i < MAX_VOICES + 16; i++) this.voices.push(this.makeVoice()); // spare slots so fading/crossfading voices are never cut
@@ -1492,13 +1510,13 @@ var STRATA_DSP = (function () {
         grains: Array.from({ length: MAX_GRAINS }, () => ({ on: false, pos: 0, inc: 0, w: 0, wi: 0, gl: 0, gr: 0, fr: 0 })), gNext: 0, gPos: 0,
         hA: 0, hB: 0,
         mod: [0, 1].map(() => ({ ph: 0, hold: [0, 0], cnt: 0, lp: [0, 0], comb: null, ci: 0, hil: null, ph2: 0 })),
-        f: new Float64Array(16), ph1: new Float64Array(24), fm1: [0, 0], ampG: 0, gL: 0, gR: 0, cut: 0, eA: envState(), eF: envState(), eM: envState(),
+        f: new Float64Array(16), uG: new Float64Array(MAX_UNISON), ph1: new Float64Array(24), fm1: [0, 0], ampG: 0, gL: 0, gR: 0, cut: 0, eA: envState(), eF: envState(), eM: envState(),
       }));
       return { active: false, note: 60, vel: 1, cp: null, age: 0, rel: false, held: false, xf: 1, xfT: 1, xfStep: 0, kill: false, ch: chs, time: 0,
         lfo: [0, 1, 2, 3].map(() => ({ ph: 0, a: 0, b: 0 })), drift: [0, 1, 2].map(() => ({ a: 0, b: 0, t: 0, len: 4, v: 0 })), rng: null };
     }
     setPatch(params, meta, mode) {
-      const cp = compilePatch(params, meta);
+      const cp = compilePatch(params, meta, this.spec);
       const old = this.cp; this.cp = cp;
       if (!old || mode === 'hard') { for (const v of this.voices) if (v.active) v.cp = cp; return; }
       if (mode === 'update') { for (const v of this.voices) if (v.active && v.cp === old) v.cp = cp; return; }
@@ -1540,7 +1558,7 @@ var STRATA_DSP = (function () {
       const r = v.rng;
       for (let c = 0; c < 3; c++) {
         const s = v.ch[c], C = cp.ch[c];
-        for (let u = 0; u < MAX_UNISON; u++) s.ph[u] = r();
+        for (let u = 0; u < MAX_UNISON; u++) { s.ph[u] = r(); s.uG[u] = -1; } // -1: snap to target on the first block
         s.scan = r(); s.fmC = 0; s.fmM = 0; s.fmS = 0; s.fmPrev = 0; s.gNext = 0; s.gPos = 0; s.hA = r() * 0.5; s.hB = r() * 0.5;
         for (const g of s.grains) g.on = false;
         for (const m of s.mod) { m.ph = 0; m.hold[0] = m.hold[1] = 0; m.cnt = 0; m.lp[0] = m.lp[1] = 0; m.ci = 0; if (m.comb) m.comb.fill(0); if (m.hil) m.hil.fill(0); m.ph2 = 0; }
@@ -1622,7 +1640,11 @@ var STRATA_DSP = (function () {
     renderOsc(C, s, v, f0, oscMod, n, q) {
       const sr = this.sr, bL = this.bufL, bR = this.bufR, src = this.src;
       if (C.mode === 'wavetable') {
-        const W = C.wt; const U = Math.max(1, Math.round(Math.min(MAX_UNISON, W.unison) * (q < 1 ? q : 1)));
+        // layout follows the patch's unison; the CPU guard only fades voices out (outermost first), so thinning never clicks
+        const W = C.wt; const UF = Math.max(1, Math.min(MAX_UNISON, Math.round(W.unison))); const keep = Math.max(1, Math.round(UF * (q < 1 ? q : 1)));
+        const ord = UNISON_ORDER[UF]; const ustep = n / (0.02 * sr); let sum0 = 0, sum1 = 0;
+        for (let u = 0; u < UF; u++) { const t = ord[u] < keep ? 1 : 0; let g0 = s.uG[u]; if (g0 < 0) g0 = t; const g1 = t > g0 ? Math.min(t, g0 + ustep) : Math.max(t, g0 - ustep); UG0[u] = g0; UG1[u] = g1; s.uG[u] = g1; sum0 += g0; sum1 += g1; }
+        const nrm0 = 1 / Math.sqrt(Math.max(1e-6, sum0)), nrm1 = 1 / Math.sqrt(Math.max(1e-6, sum1));
         s.scan += (W.scan * n) / sr; if (s.scan >= 1) s.scan -= 1;
         const tri = 1 - 4 * Math.abs(s.scan - 0.5);
         const pos = clamp(W.pos + W.sweep * 0.5 * tri + oscMod, 0, 1);
@@ -1630,16 +1652,19 @@ var STRATA_DSP = (function () {
         let L = 0; while (L < MIPS.length - 1 && MIPS[L] > maxH) L++;
         const tab = src.tables[W.table][L];
         const fr = pos * (FRAMES - 1), f1 = Math.min(FRAMES - 2, Math.floor(fr)), ff = fr - f1; const o1 = f1 * TBL, o2 = o1 + TBL;
-        const ug = 1 / Math.sqrt(U); const width = W.spread * C.amp.width;
-        for (let u = 0; u < U; u++) {
-          const x = U === 1 ? 0 : (2 * u) / (U - 1) - 1;
+        const width = W.spread * C.amp.width;
+        for (let u = 0; u < UF; u++) {
+          const a0 = UG0[u] * nrm0, a1 = UG1[u] * nrm1;
+          if (a0 === 0 && a1 === 0) { s.ph[u] = (s.ph[u] + (f0 * n) / sr) % 1; continue; } // silent voice: keep phase moving, skip the work
+          const ai = (a1 - a0) / n;
+          const x = UF === 1 ? 0 : (2 * u) / (UF - 1) - 1;
           const inc = ((f0 * Math.pow(2, (W.detune * x) / 1200)) / sr) * TBL;
-          const pl = Math.cos(((x * width + 1) * Math.PI) / 4) * ug * Math.SQRT2, pr = Math.sin(((x * width + 1) * Math.PI) / 4) * ug * Math.SQRT2;
+          const pl = Math.cos(((x * width + 1) * Math.PI) / 4) * Math.SQRT2, pr = Math.sin(((x * width + 1) * Math.PI) / 4) * Math.SQRT2;
           let ph = s.ph[u] * TBL;
           for (let i = 0; i < n; i++) {
             const ip = ph | 0, fp = ph - ip, j = ip & (TBL - 1), j2 = (j + 1) & (TBL - 1);
             const a = tab[o1 + j] + (tab[o1 + j2] - tab[o1 + j]) * fp, b = tab[o2 + j] + (tab[o2 + j2] - tab[o2 + j]) * fp;
-            const y = a + (b - a) * ff; bL[i] += y * pl; bR[i] += y * pr;
+            const y = (a + (b - a) * ff) * (a0 + ai * i); bL[i] += y * pl; bR[i] += y * pr;
             ph += inc; if (ph >= TBL) ph -= TBL;
           }
           s.ph[u] = ph / TBL;
@@ -1689,7 +1714,7 @@ var STRATA_DSP = (function () {
       const win = src.wins[G.win]; const cap = Math.max(2, Math.round(MAX_GRAINS * Math.min(1, q)));
       const sizeS = Math.max(16, (G.size * sr) / 1000); const overlap = Math.max(1, (G.density * G.size) / 1000);
       const gain = 0.9 / Math.sqrt(Math.min(overlap, cap));
-      const isTable = G.src === 'Table'; const smp = isTable ? null : src.samples[Math.max(0, SAMPLE_NAMES.indexOf(G.src))];
+      const isTable = G.srcIdx < 0; const smp = isTable ? null : src.samples[G.srcIdx];
       s.gPos += (G.scan * n) / sr; if (s.gPos >= 1) s.gPos -= 1;
       const width = C.amp.width;
       for (let i = 0; i < n; i++) {
@@ -1883,7 +1908,7 @@ var STRATA_DSP = (function () {
     fxHaze(F, L, R, n) {
       const h = this.hz; const en0 = h.en, en = this.ramp(h, F.on, n); if (en0 === 0 && en === 0) return;
       const sr = this.sr, win = this.src.wins[0], N = h.N; const sizeS = (F.size * sr) / 1000;
-      const ratios = HAZE_RATIOS[F.pitch] || HAZE_RATIOS['0'];
+      const ratios = F.ratios;
       const overlap = Math.max(1, (F.density * F.size) / 1000); const gain = 1 / Math.sqrt(Math.min(overlap, HAZE_GRAINS * this.quality));
       const mix = this.smix(h, 'mixS', F.mix, n); const fb = this.smix(h, 'fbS', F.fb, n);
       const dampK = 1 - F.damp * 0.85; const cap = Math.max(4, Math.round(HAZE_GRAINS * Math.min(1, this.quality)));
@@ -2037,7 +2062,7 @@ var STRATA_DSP = (function () {
     }
   }
 
-  return { StrataEngine, buildSources, makeFFT, compilePatch, TABLE_NAMES, SAMPLE_NAMES };
+  return { StrataEngine, buildSources, makeFFT, compilePatch, hazeRatios };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = STRATA_DSP;
 // == DSP END ==
@@ -2118,9 +2143,9 @@ const Audio = {
       if (!AC) throw new Error('Web Audio is not available in this browser.');
       try { this.ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); } catch (e) { this.ctx = new AC({ latencyHint: 'interactive' }); }
       if (!this.ctx.audioWorklet) throw new Error('AudioWorklet is not available (needs a secure context such as file:// or https://).');
-      const wsrc = dspSrc + `
+      const wsrc = dspSrc + '\nconst DSP_SPEC = ' + JSON.stringify(C.dspSpec()) + ';\n' + `
 class StrataProc extends AudioWorkletProcessor {
-  constructor() { super(); this.eng = new STRATA_DSP.StrataEngine(sampleRate, 7); this.blocks = 0; this.busy = 0; this.peak = 0; this.pre = 0;
+  constructor() { super(); this.eng = new STRATA_DSP.StrataEngine(sampleRate, 7, DSP_SPEC); this.blocks = 0; this.busy = 0; this.peak = 0; this.pre = 0;
     this.port.onmessage = (e) => this.msg(e.data); this.port.postMessage({ type: 'ready' }); }
   msg(d) { const E = this.eng; try { switch (d.type) {
     case 'patch': E.setPatch(d.params, d.meta, d.mode); break; case 'on': E.noteOn(d.note, d.vel); break; case 'off': E.noteOff(d.note); break;
@@ -2158,10 +2183,10 @@ registerProcessor('strata', StrataProc);`;
   },
   startWorker(dspSrc) {
     try {
-      const src = dspSrc + `
+      const src = dspSrc + '\nconst DSP_SPEC = ' + JSON.stringify(C.dspSpec()) + ';\n' + `
 let eng = null;
 onmessage = (e) => { const d = e.data; try {
-  if (!eng) eng = new STRATA_DSP.StrataEngine(d.sr || 48000, 1);
+  if (!eng) eng = new STRATA_DSP.StrataEngine(d.sr || 48000, 1, DSP_SPEC);
   if (d.type === 'measure') { const rms = eng.measureRms(d.params, d.meta); postMessage({ type: 'measured', id: d.id, rms, peak: eng.measPeak }); }
   else if (d.type === 'render') { eng.reset(d.seed || 7); eng.setPatch(d.params, d.meta, 'hard'); const r = eng.renderChord(d.notes, d.hold, d.tail, { vel: d.vel || 0.8 }); postMessage({ type: 'rendered', id: d.id, L: r.L, R: r.R, maxRed: eng.maxReduction }, [r.L.buffer, r.R.buffer]); }
   else if (d.type === 'ping') postMessage({ type: 'pong', id: d.id });
@@ -2514,7 +2539,7 @@ function entryMenu(ev, e) {
 function toggleStar(id) { const e = S.hist.entries[id]; if (!e) return; e.starred = !e.starred; persistEntry(e); renderMutator(); updateButtons(); toast(e.starred ? '★ Starred ' + e.name : 'Unstarred ' + e.name); }
 
 // ---------- patch page ----------
-const MOD_HELP = { ring: ['ratio', 'offset'], am: ['rate', 'depth'], tanh: ['drive', 'tone'], fold: ['drive', 'bias'], crush: ['bits', 'rate div'], shift: ['shift', 'spread'], comb: ['pitch', 'feedback'] };
+// modifier control names come from the schema (C.MOD_CTL_LABELS)
 function renderPatchPage() {
   const grid = $('#patchGrid'); grid.innerHTML = '';
   grid.append(h('span'), ...['Oscillator', 'Modifier 1', 'Modifier 2', 'Filter', 'Amp / Pan'].map((t) => h('div', { class: 'muted', style: 'font-size:11px;text-transform:uppercase;letter-spacing:.08em' }, t)));
@@ -2538,7 +2563,7 @@ function moduleCard(mod) {
     if (st === 'gray' && e.id !== sw) continue;
     if (e.id === 'master.level') continue;
     const ctl = paramControl(e.id, { rerender: rer });
-    if (/\.(a|b)$/.test(e.id) && /mod\d/.test(mod)) { const t = P[mod + '.type']; const names = MOD_HELP[t]; if (names && ctl.querySelector) { const kl = ctl.querySelector('.kl'); if (kl) kl.textContent = names[e.id.endsWith('.a') ? 0 : 1]; } }
+    if (/\.(a|b)$/.test(e.id) && /mod\d/.test(mod)) { const t = P[mod + '.type']; const names = C.MOD_CTL_LABELS[t]; if (names && ctl.querySelector) { const kl = ctl.querySelector('.kl'); if (kl) kl.textContent = names[e.id.endsWith('.a') ? 0 : 1]; } }
     row.append(ctl);
   }
   card.append(row);
@@ -2561,7 +2586,7 @@ function renderModPage() {
   setupEnvEditor(cv, id);
   const lfoCard = h('div', { class: 'card' }, h('h3', null, 'LFOs'));
   const lg = h('div', { class: 'lfo-grid' });
-  for (let k = 1; k <= C.LFOS; k++) { const L = 'lfo' + k; lg.append(h('div', null, h('div', { class: 'muted', style: 'font-size:11px;margin-bottom:2px' }, 'LFO ' + k), h('div', { class: 'ctl-row' }, ['shape', 'rate', 'mode', 'fade', 'dest1', 'amt1', 'dest2', 'amt2'].map((p) => paramControl(L + '.' + p))))); }
+  for (let k = 1; k <= C.LFOS; k++) { const L = 'lfo' + k; lg.append(h('div', null, h('div', { class: 'muted', style: 'font-size:11px;margin-bottom:2px' }, 'LFO ' + k), h('div', { class: 'ctl-row' }, C.PARAMS_OF_MODULE[L].map((e) => paramControl(e.id))))); }
   lfoCard.append(lg); w.append(lfoCard);
   const macCard = h('div', { class: 'card' }, h('h3', null, 'Macros', h('span', { class: 'muted', style: 'text-transform:none;letter-spacing:0' }, 'Mod wheel → 1 · Aftertouch → 2')));
   const mg = h('div', { class: 'macro-grid' });
@@ -2664,6 +2689,18 @@ function buildKeyboard() {
   kb.addEventListener('pointermove', (e) => { if (cur == null) return; const el = document.elementFromPoint(e.clientX, e.clientY); const n = el && el.closest && el.closest('[data-n]') ? +el.closest('[data-n]').dataset.n : null; if (n != null && n !== cur) { physOff(cur, 'mouse'); cur = n; physOn(cur, velOf(e, el.closest('[data-n]')), 'mouse'); } });
   const up = () => { pendingDown = false; if (cur != null) { physOff(cur, 'mouse'); cur = null; } };
   kb.addEventListener('pointerup', up); kb.addEventListener('pointercancel', up);
+  // keyboard access: one tab stop; ←/→ move a semitone, ↑/↓ an octave, Enter plays while held
+  let cursor = 60, entered = null;
+  const paintCursor = () => { $$('#keyboard .cursor').forEach((k) => k.classList.remove('cursor')); const el = $('#keyboard [data-n="' + cursor + '"]'); if (el) el.classList.add('cursor'); kb.setAttribute('aria-valuetext', noteName(cursor)); };
+  kb.addEventListener('focus', paintCursor);
+  kb.addEventListener('keydown', (e) => {
+    const k = e.key; const mv = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -12, ArrowUp: 12 }[k];
+    if (mv) { e.preventDefault(); e.stopPropagation(); cursor = C.clamp(cursor + mv, KB_LOW, KB_LOW + KB_KEYS - 1); paintCursor(); return; }
+    if (k === 'Enter') { e.preventDefault(); e.stopPropagation(); if (e.repeat || entered != null) return; entered = cursor; const n = cursor; startAudio().then(() => { if (entered === n) physOn(n, 0.8, 'kfocus'); }); }
+  });
+  const release = () => { if (entered != null) { const n = entered; entered = null; physOff(n, 'kfocus'); } };
+  kb.addEventListener('keyup', (e) => { if (e.key === 'Enter') { e.stopPropagation(); release(); } });
+  kb.addEventListener('blur', release);
 }
 function paintKey(n, on) { const el = $('#keyboard [data-n="' + n + '"]'); if (el) el.classList.toggle('down', on); }
 function setOctave(o) { S.octave = C.clamp(o, 0, 7); $('#octLbl').textContent = 'C' + S.octave; }
