@@ -73,7 +73,7 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   ok('Patch page renders 20 module cards', (await page.locator('#page-patch .card').count()) === 20);
   await page.click('nav.tabs button[data-page=modulate]'); await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, '06-modulate.png') });
-  ok('Modulate page renders envelope editor, LFOs and macros', await page.isVisible('#envCanvas'));
+  ok('Modulate page renders envelope editor, LFOs, velocity/key sources and macro curves', await page.isVisible('#envCanvas') && (await page.locator('#page-modulate :text("Key position")').count()) === 1 && (await page.locator('#page-modulate input.curve').count()) >= 8);
   await page.click('nav.tabs button[data-page=browse]');
   // shortcuts don't fire while typing
   const n0 = await page.evaluate(() => Object.keys(window.__strata.S.hist.entries).length);
@@ -94,14 +94,24 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   await page.keyboard.up('Enter'); await page.waitForTimeout(100);
   const ku = await page.evaluate(() => document.querySelectorAll('#keyboard .down').length);
   ok('A32 on-screen keyboard: arrows choose a key (C#5), Enter plays while held', kd.includes(73) && ku === 0, 'down ' + kd + ', after ' + ku);
+  await page.focus('#keyboard'); await page.keyboard.down('Enter'); await page.waitForTimeout(100); await page.keyboard.press('Tab'); await page.waitForTimeout(100); await page.keyboard.up('Enter');
+  ok('A32 on-screen keyboard: moving focus away releases the note', (await page.evaluate(() => document.querySelectorAll('#keyboard .down').length)) === 0);
+  ok('A32 on-screen keyboard announces the chosen key', (await page.textContent('#kbLive')) === 'C#5');
   // focus audit: every visible control on each page is reached by Tab and shows a focus ring
-  for (const pg of ['browse', 'patch', 'modulate']) {
-    await page.click('nav.tabs button[data-page=' + pg + ']'); await page.waitForTimeout(250); await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  for (const pg of ['browse', 'patch', 'modulate', 'browse-tree']) {
+    await page.click('nav.tabs button[data-page=' + pg.replace('-tree', '') + ']'); await page.waitForTimeout(250);
+    if (pg === 'browse-tree' && (await page.textContent('#histViewBtn')) === 'Tree view') { await page.click('#histViewBtn'); await page.waitForTimeout(150); }
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    const unreachable = await page.evaluate(() => [...document.querySelectorAll('.cell, .hrow, .row, .chip, svg.tree .node, [onclick]')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && el.tabIndex < 0 && !el.closest('button') && !el.disabled && !el.classList.contains('gray') && !el.closest('[tabindex="0"]'); }).map((el) => String(el.className.baseVal || el.className)));
+    ok('A32 ' + pg + ': every clickable item is also keyboard-reachable', unreachable.length === 0, unreachable.slice(0, 5).join(', '));
     const want = await page.evaluate(() => [...document.querySelectorAll('button, select, input, textarea, [tabindex], canvas')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled && el.tabIndex >= 0 && !el.closest('dialog:not([open])') && getComputedStyle(el).visibility !== 'hidden'; }).length);
     const seen = new Set(); let noRing = 0;
     for (let i = 0; i < 1000; i++) {
       await page.keyboard.press('Tab');
-      const f = await page.evaluate((i) => { const el = document.activeElement; if (!el || el === document.body) return null; if (!el.dataset.fa) el.dataset.fa = String(i); const cs = getComputedStyle(el); return { id: el.dataset.fa, ring: (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== 'none' }; }, i);
+      const f = await page.evaluate((i) => { const el = document.activeElement; if (!el || el === document.body) return null; if (!el.dataset.fa) el.dataset.fa = String(i);
+        const on = getComputedStyle(el); const ringOn = { o: on.outlineStyle !== 'none' && parseFloat(on.outlineWidth) > 0 ? on.outlineStyle + on.outlineWidth + on.outlineColor : '', b: on.boxShadow };
+        el.blur(); const off = getComputedStyle(el); const ringOff = { o: off.outlineStyle !== 'none' && parseFloat(off.outlineWidth) > 0 ? off.outlineStyle + off.outlineWidth + off.outlineColor : '', b: off.boxShadow }; el.focus({ focusVisible: true });
+        return { id: el.dataset.fa, ring: (ringOn.o && ringOn.o !== ringOff.o) || ringOn.b !== ringOff.b }; }, i);
       if (!f) continue; if (seen.has(f.id)) break; seen.add(f.id); if (!f.ring) noRing++;
     }
     ok('A32 ' + pg + ' page: all ' + want + ' controls reached by Tab, all with a focus ring', seen.size === want && noRing === 0, seen.size + ' reached, ' + noRing + ' without ring');
@@ -140,6 +150,7 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   await midi([0x90, 60, 100]); await midi([0x90, 64, 30]); await p3.waitForTimeout(300);
   const st3 = await p3.evaluate(() => ({ posts: window.__posts, down: [...document.querySelectorAll('#keyboard .down')].map((k) => +k.dataset.n), rms: window.__strata.Audio.stats.rms }));
   const ons = st3.posts.filter((m) => m.type === 'on');
+  ok('A31 MIDI notes are audible (rms ' + (st3.rms || 0).toFixed(4) + ')', st3.rms > 0.001);
   ok('A31 MIDI note-on plays with velocity (100 → ' + (ons[0] && ons[0].vel.toFixed(3)) + ', 30 → ' + (ons[1] && ons[1].vel.toFixed(3)) + ') and lights the keys', ons.length === 2 && Math.abs(ons[0].vel - 100 / 127) < 1e-6 && Math.abs(ons[1].vel - 30 / 127) < 1e-6 && st3.down.includes(60) && st3.down.includes(64));
   await midi([0x80, 60, 0]); await midi([0x90, 64, 0]); await p3.waitForTimeout(100);
   const offs = await p3.evaluate(() => ({ offs: window.__posts.filter((m) => m.type === 'off').map((m) => m.note), down: document.querySelectorAll('#keyboard .down').length }));

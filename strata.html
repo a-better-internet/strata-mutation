@@ -137,14 +137,17 @@ svg.tree line { stroke: var(--border); stroke-width: 1.5; }
 .lfo-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .mod-wrap > .card { grid-column: 1 / -1; }
 .macro-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.slot { display: grid; grid-template-columns: 1fr 52px 20px; gap: 4px; align-items: center; margin-bottom: 4px; }
+.slot { display: grid; grid-template-columns: 1fr 52px 36px 16px; gap: 4px; align-items: center; margin-bottom: 4px; }
 .slot select { font-size: 11px; }
-.slot input[type=range] { width: 52px; }
+input[type=range] { accent-color: var(--accent); }
+.slot input[type=range] { width: 52px; } .slot input.curve { width: 36px; accent-color: var(--muted); }
+.slot-hd { font-size: 10px; color: var(--muted); margin-bottom: 2px; }
 /* keyboard */
 footer { background: var(--panel); border-top: 1px solid var(--border); padding: 6px 16px 8px; display: flex; gap: 12px; align-items: stretch; }
 .kb-side { display: flex; flex-direction: column; gap: 4px; justify-content: center; min-width: 120px; }
 .kb-side .row2 { display: flex; gap: 4px; align-items: center; }
 #keyboard { position: relative; flex: 1; height: 84px; user-select: none; touch-action: none; border-radius: var(--r); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #keyboard:focus-visible { outline: 2px solid var(--accent-h); outline-offset: 2px; }
 #keyboard:focus-visible [data-n].cursor { box-shadow: inset 0 -8px 0 var(--accent-h); }
 .wk, .bk { position: absolute; top: 0; border-radius: 0 0 4px 4px; }
@@ -243,7 +246,7 @@ dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 1
       <div class="row2"><button id="octDown" aria-label="Octave down (Z)">−</button><span class="mono" id="octLbl">C3</span><button id="octUp" aria-label="Octave up (X)">+</button></div>
       <div class="row2"><span id="kMod"></span></div>
     </div>
-    <div id="keyboard" tabindex="0" role="group" aria-label="On-screen keyboard: arrow keys choose a key, Enter plays it"></div>
+    <div id="keyboard" tabindex="0" role="group" aria-label="On-screen keyboard: arrow keys choose a key, Enter plays it" aria-describedby="kbLive"></div><span id="kbLive" class="sr-only" aria-live="polite"></span>
   </footer>
 </div>
 <div id="startOverlay"><div class="box">
@@ -297,9 +300,11 @@ var STRATA_CORE = (function () {
   for (const c of CHANNELS) for (const d of ['pitch', 'osc', 'cutoff', 'level', 'pan', 'mod1']) LFO_DESTS.push(c + '.' + d);
   LFO_DESTS.push('all.pitch', 'all.osc', 'all.cutoff');
   const HAZE_PITCH = ['0', '+5', '+7', '+12', '-12', '+12/+24'];
+  const MOD_SOURCES = ['vel', 'key'];
+  const MOD_SOURCE_LABELS = { vel: 'Velocity', key: 'Key position' };
   const WINDOWS = ['hann', 'tri', 'tukey'];
   const MAX_ENV_POINTS = 16;
-  const SCHEMA_VERSION = 1;
+  const SCHEMA_VERSION = 2; // 2: velocity / key-position sources, macro curves
   const DEFAULT_FOCUS = 0.35;
   const CPU_BUDGET = 900;
   const MACROS = 8, MACRO_SLOTS = 8, LFOS = 4;
@@ -362,7 +367,7 @@ var STRATA_CORE = (function () {
     P(osc + '.wt.pos', osc, Object.assign({ def: 0.3, label: 'position' }, aw('wavetable')));
     P(osc + '.wt.scan', osc, Object.assign({ min: 0.01, max: 2, scale: 'log', def: 0.08, unit: 'Hz', label: 'morph spd' }, aw('wavetable')));
     P(osc + '.wt.sweep', osc, Object.assign({ def: 0.2, label: 'morph amt' }, aw('wavetable')));
-    P(osc + '.wt.unison', osc, Object.assign({ kind: 'stepped', min: 1, max: 7, step: 1, def: 3, label: 'unison' }, aw('wavetable')));
+    P(osc + '.wt.unison', osc, Object.assign({ kind: 'stepped', min: 1, max: 7, step: 1, def: 3, structural: true, label: 'unison' }, aw('wavetable')));
     P(osc + '.wt.detune', osc, Object.assign({ min: 0, max: 50, def: 12, unit: 'ct', label: 'detune' }, aw('wavetable')));
     P(osc + '.wt.spread', osc, Object.assign({ def: 0.6, label: 'spread' }, aw('wavetable')));
     // fm
@@ -433,6 +438,13 @@ var STRATA_CORE = (function () {
     P(L + '.dest2', L, { layer: 'lfo', kind: 'enum', options: LFO_DESTS, def: 'none', label: 'dest 2' });
     P(L + '.amt2', L, { layer: 'lfo', min: -1, max: 1, def: 0, label: 'amt 2' });
   }
+  // per-voice modulation sources routed like an LFO: velocity (0..1) and key position (C4 = 0, ±2 octaves = ±1)
+  for (const M of MOD_SOURCES) {
+    P(M + '.dest1', M, { layer: 'lfo', kind: 'enum', options: LFO_DESTS, def: 'none', label: 'dest 1' });
+    P(M + '.amt1', M, { layer: 'lfo', min: -1, max: 1, def: 0, label: 'amt 1' });
+    P(M + '.dest2', M, { layer: 'lfo', kind: 'enum', options: LFO_DESTS, def: 'none', label: 'dest 2' });
+    P(M + '.amt2', M, { layer: 'lfo', min: -1, max: 1, def: 0, label: 'amt 2' });
+  }
   // FX
   const fxOn = (f, def) => P('fx.' + f + '.on', 'fx.' + f, { kind: 'bool', def, label: 'on', isSwitch: true });
   fxOn('drift', false);
@@ -476,6 +488,7 @@ var STRATA_CORE = (function () {
     for (let s = 1; s <= MACRO_SLOTS; s++) {
       P(M + '.t' + s, M, { layer: 'macro', kind: 'enum', options: MACRO_TARGETS, def: 'none', label: 'target ' + s });
       P(M + '.d' + s, M, { layer: 'macro', min: -1, max: 1, def: 0, label: 'depth ' + s });
+      P(M + '.c' + s, M, { layer: 'macro', min: -1, max: 1, def: 0, label: 'curve ' + s }); // >0 fast start, <0 slow start
     }
   }
 
@@ -805,7 +818,7 @@ var STRATA_CORE = (function () {
   function dspSpec() {
     const options = {}, caps = {};
     for (const e of SCHEMA) { if (e.options) options[e.id] = e.options.slice(); if (e.safety && e.safety.max != null) caps[e.id] = e.safety.max; }
-    return { options, caps, tables: TABLES.slice(), samples: SAMPLES.slice() };
+    return { options, caps, modSources: MOD_SOURCES.slice(), ranges: { stages: BY_ID['chA.filter.stages'].max } };
   }
 
   // ---------- safety pass (SPEC §5.6, non-audio part) ----------
@@ -887,7 +900,7 @@ var STRATA_CORE = (function () {
     return p;
   }
   function lockedSetOf(patch, layersOverride) { const l = {}; for (const m of MODULES) if (patch.locks[m]) l[m] = true; return l; }
-  function onlyModuleUnlocked(module) { const l = {}; for (const m of MODULES) l[m] = m !== module; for (let k = 1; k <= LFOS; k++) l['lfo' + k] = true; for (let j = 1; j <= MACROS; j++) l['macro' + j] = true; return l; }
+  function onlyModuleUnlocked(module) { const l = {}; for (const m of MODULES) l[m] = m !== module; for (let k = 1; k <= LFOS; k++) l['lfo' + k] = true; for (const m of MOD_SOURCES) l[m] = true; for (let j = 1; j <= MACROS; j++) l['macro' + j] = true; return l; }
 
   // async re-roll loop with injected measure(patch) -> rms (linear). SPEC §5.6 audio part.
   const TARGET_RMS = Math.pow(10, -18 / 20);
@@ -970,6 +983,8 @@ var STRATA_CORE = (function () {
   }
 
   // ---------- macros ----------
+  // same shape law as an envelope segment curve
+  function macroCurve(v, c) { return c > 0.001 ? 1 - Math.pow(1 - v, 1 + 3 * c) : c < -0.001 ? Math.pow(v, 1 - 3 * c) : v; }
   function applyMacros(patch) {
     const P = patch.params; let out = null;
     for (let j = 1; j <= MACROS; j++) {
@@ -978,8 +993,8 @@ var STRATA_CORE = (function () {
         const t = P['macro' + j + '.t' + s]; const d = P['macro' + j + '.d' + s];
         if (t === 'none' || !d || !BY_ID[t]) continue;
         out = out || Object.assign({}, P);
-        const e = BY_ID[t];
-        out[t] = denorm(e, clamp(norm(e, out[t]) + v * d, 0, 1));
+        const e = BY_ID[t]; const sv = macroCurve(v, P['macro' + j + '.c' + s] || 0);
+        out[t] = denorm(e, clamp(norm(e, out[t]) + sv * d, 0, 1));
       }
     }
     return out || P;
@@ -1257,7 +1272,7 @@ var STRATA_CORE = (function () {
 
   return {
     TAG_GROUPS, DESCRIPTIVE_GROUPS, CONTRADICTIONS, TAG_GROUP_OF, isContradiction, CHANNELS, CH_MODULES, FX_MODULES, MODULES, OSC_MODES, TABLES, SAMPLES,
-    MOD_TYPES, MOD_CTL_LABELS, FILTER_TYPES, LFO_DESTS, ENV_TARGETS, HAZE_PITCH, SCHEMA, BY_ID, PARAMS_OF_MODULE, DEFAULT_FOCUS, CPU_BUDGET, MAX_ENV_POINTS, LFOS, MACROS, MACRO_SLOTS,
+    MOD_TYPES, MOD_CTL_LABELS, MOD_SOURCES, MOD_SOURCE_LABELS, macroCurve, FILTER_TYPES, LFO_DESTS, ENV_TARGETS, HAZE_PITCH, SCHEMA, BY_ID, PARAMS_OF_MODULE, DEFAULT_FOCUS, CPU_BUDGET, MAX_ENV_POINTS, LFOS, MACROS, MACRO_SLOTS,
     mulberry32, hashInts, hashString, clamp, lerp, smoothstep, deepClone, norm, denorm, formatValue, roundStep, sanitizeValue,
     validCurve, blendCurve, averageCurves, curveTimes, newPatch, normalizePatch, isModuleInactive, isParamActive, switchOf, channelOf, deriveSourceTags, presetTags,
     dspSpec, filterLibrary, targetsHash, centroid, effectiveTarget, mutate, safetyPass, estimateCost, fixAmpEnv, lockedSetOf, onlyModuleUnlocked, safeMutate, TARGET_RMS, SILENT_RMS, gainFor,
@@ -1281,7 +1296,34 @@ var STRATA_DSP = (function () {
   const MAX_VOICES = 32, MAX_UNISON = 7, MAX_GRAINS = 12, HAZE_GRAINS = 24;
   const HIL_A = [0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737].map((c) => c * c);
   const HIL_B = [0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278].map((c) => c * c);
+  // What this DSP implements, by name. The schema decides what exists; this table binds each option to its code path.
+  // The engine refuses to start if the schema offers an option missing here (tested in tests/run.mjs).
+  const IMPL = {
+    lfoShapes: ['sine', 'tri', 'saw', 'square', 's&h', 'smooth'], // lfoValue() case order
+    windows: ['hann', 'tri', 'tukey'], //                          SOURCES.wins build order
+    tables: ['Silk', 'Glass', 'Choir', 'Hollow', 'Metal', 'Organ'], // buildTables() recipe order
+    samples: ['Air', 'Glass', 'Vocal', 'Breath'], //               buildSamples() recipe order
+    destKinds: ['pitch', 'osc', 'cutoff', 'level', 'pan', 'mod1'], // per-channel modulation slots
+    globalDests: ['all.pitch', 'all.osc', 'all.cutoff'], //        slots 18, 19, 20
+  };
+  const MAX_PHASER_STAGES = 12; // phaser state buffer holds 2 × this
+  // which IMPL list serves each schema enum suffix ('Table' = granular reads a wavetable instead of a sample)
+  const IMPL_OF = { 'osc.wt.table': 'tables', 'osc.gr.table': 'tables', 'osc.gr.window': 'windows', 'osc.smp.source': 'samples', 'osc.gr.source': 'samples', shape: 'lfoShapes' };
+  const IMPL_EXTRA = { 'osc.gr.source': ['Table'] };
+  function implFor(id) { for (const k in IMPL_OF) if (id.endsWith('.' + k) || id === k) return k; return null; }
+  function checkSpec(spec) {
+    const missing = [];
+    for (const id in spec.options) {
+      const k = implFor(id);
+      if (k) { const list = IMPL[IMPL_OF[k]].concat(IMPL_EXTRA[k] || []); for (const o of spec.options[id]) if (!list.includes(o)) missing.push(id + '=' + o); }
+      if (/\.dest[12]$/.test(id)) for (const o of spec.options[id]) if (o !== 'none' && destIndex(o) < 0) missing.push(id + '=' + o);
+    }
+    if (spec.ranges && spec.ranges.stages > MAX_PHASER_STAGES) missing.push('filter.stages max ' + spec.ranges.stages);
+    return missing;
+  }
   // unison keep-priority: centre voice first, then alternate outward, outermost voices are thinned first
+  // keep count stays symmetric: odd unison keeps the centre plus whole pairs, even unison keeps whole pairs
+  function unisonKeep(UF, q) { const want = Math.max(1, Math.round(UF * (q < 1 ? q : 1))); if (UF % 2) return Math.min(UF, 1 + 2 * Math.round((want - 1) / 2)); return Math.min(UF, Math.max(2, 2 * Math.round(want / 2))); }
   const UNISON_ORDER = [[]];
   for (let U = 1; U <= 7; U++) { const c = (U - 1) / 2; const idx = [...Array(U).keys()].sort((a, b) => Math.abs(a - c) - Math.abs(b - c) || a - b); const rank = new Array(U); idx.forEach((u, k) => { rank[u] = k; }); UNISON_ORDER.push(rank); }
   const UG0 = new Float64Array(7), UG1 = new Float64Array(7);
@@ -1394,6 +1436,7 @@ var STRATA_DSP = (function () {
   // ---------- helpers ----------
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const C_clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const sstep = (x) => x * x * (3 - 2 * x); // S-curve fades: no corner at either end
   function curveShape(x, c) { if (c > 0.001) return 1 - Math.pow(1 - x, 1 + 3 * c); if (c < -0.001) return Math.pow(x, 1 - 3 * c); return x; }
   function compileEnv(c) {
     const n = c.pts.length; const L = new Float64Array(n), D = new Float64Array(n), C = new Float64Array(n);
@@ -1441,23 +1484,24 @@ var STRATA_DSP = (function () {
   function compilePatch(P, meta, spec) {
     const caps = spec.caps, opts = spec.options;
     const g = (k) => { const v = P[k]; const c = caps[k]; return c != null && v > c ? c : v; };
-    const ix = (k) => Math.max(0, opts[k].indexOf(P[k]));
+    const ix = (k, list) => Math.max(0, IMPL[list].indexOf(P[k]));
     const ch = ['A', 'B', 'C'].map((c) => {
       const p = 'ch' + c + '.';
       const mods = ['mod1', 'mod2'].map((m) => ({ type: g(p + m + '.type'), mix: g(p + m + '.mix'), a: g(p + m + '.a'), b: g(p + m + '.b') }));
       return {
         on: !!g(p + 'amp.on'), mode: g(p + 'osc.mode'), coarse: g(p + 'osc.coarse'), fine: g(p + 'osc.fine'),
-        wt: { table: ix(p + 'osc.wt.table'), pos: g(p + 'osc.wt.pos'), scan: g(p + 'osc.wt.scan'), sweep: g(p + 'osc.wt.sweep'), unison: g(p + 'osc.wt.unison'), detune: g(p + 'osc.wt.detune'), spread: g(p + 'osc.wt.spread') },
+        wt: { table: ix(p + 'osc.wt.table', 'tables'), pos: g(p + 'osc.wt.pos'), scan: g(p + 'osc.wt.scan'), sweep: g(p + 'osc.wt.sweep'), unison: g(p + 'osc.wt.unison'), detune: g(p + 'osc.wt.detune'), spread: g(p + 'osc.wt.spread') },
         fm: { ratio: g(p + 'osc.fm.ratio'), index: g(p + 'osc.fm.index'), fb: g(p + 'osc.fm.feedback'), beat: g(p + 'osc.fm.beat'), sub: g(p + 'osc.fm.sub') },
-        gr: { src: g(p + 'osc.gr.source'), srcIdx: spec.samples.indexOf(g(p + 'osc.gr.source')), table: ix(p + 'osc.gr.table'), pos: g(p + 'osc.gr.pos'), scan: g(p + 'osc.gr.scan'), size: g(p + 'osc.gr.size'), density: g(p + 'osc.gr.density'), pspray: g(p + 'osc.gr.pitchSpray'), sspray: g(p + 'osc.gr.posSpray'), win: ix(p + 'osc.gr.window'), rev: g(p + 'osc.gr.reverse') },
-        smp: { src: ix(p + 'osc.smp.source'), a: g(p + 'osc.smp.loopA'), b: g(p + 'osc.smp.loopB'), len: g(p + 'osc.smp.len'), xf: g(p + 'osc.smp.xfade'), rate: g(p + 'osc.smp.rate'), morph: g(p + 'osc.smp.morph') },
+        gr: { src: g(p + 'osc.gr.source'), srcIdx: IMPL.samples.indexOf(g(p + 'osc.gr.source')), table: ix(p + 'osc.gr.table', 'tables'), pos: g(p + 'osc.gr.pos'), scan: g(p + 'osc.gr.scan'), size: g(p + 'osc.gr.size'), density: g(p + 'osc.gr.density'), pspray: g(p + 'osc.gr.pitchSpray'), sspray: g(p + 'osc.gr.posSpray'), win: ix(p + 'osc.gr.window', 'windows'), rev: g(p + 'osc.gr.reverse') },
+        smp: { src: ix(p + 'osc.smp.source', 'samples'), a: g(p + 'osc.smp.loopA'), b: g(p + 'osc.smp.loopB'), len: g(p + 'osc.smp.len'), xf: g(p + 'osc.smp.xfade'), rate: g(p + 'osc.smp.rate'), morph: g(p + 'osc.smp.morph') },
         mods,
         flt: { type: g(p + 'filter.type'), cutoff: g(p + 'filter.cutoff'), res: g(p + 'filter.res'), key: g(p + 'filter.key'), env: g(p + 'filter.env'), vowel: g(p + 'filter.vowel'), stages: g(p + 'filter.stages') },
         amp: { level: g(p + 'amp.level'), pan: g(p + 'amp.pan'), width: g(p + 'amp.width'), vel: g(p + 'amp.vel'), drift: g(p + 'amp.drift') },
         envAmp: compileEnv(g(p + 'env.amp')), envFlt: compileEnv(g(p + 'env.filter')), envMod: compileEnv(g(p + 'env.mod')), modTarget: g(p + 'env.modTarget'), modAmt: g(p + 'env.modAmt'),
       };
     });
-    const lfo = [1, 2, 3, 4].map((k) => { const p = 'lfo' + k + '.'; return { shape: ix(p + 'shape'), rate: g(p + 'rate'), voice: g(p + 'mode') === 'voice', fade: g(p + 'fade'), d: [destIndex(g(p + 'dest1')), destIndex(g(p + 'dest2'))], a: [g(p + 'amt1'), g(p + 'amt2')] }; });
+    const lfo = [1, 2, 3, 4].map((k) => { const p = 'lfo' + k + '.'; return { shape: ix(p + 'shape', 'lfoShapes'), rate: g(p + 'rate'), voice: g(p + 'mode') === 'voice', fade: g(p + 'fade'), d: [destIndex(g(p + 'dest1')), destIndex(g(p + 'dest2'))], a: [g(p + 'amt1'), g(p + 'amt2')] }; });
+    const msrc = spec.modSources.map((m) => ({ d: [destIndex(g(m + '.dest1')), destIndex(g(m + '.dest2'))], a: [g(m + '.amt1') || 0, g(m + '.amt2') || 0] }));
     const f = (k) => g('fx.' + k);
     const fx = {
       drift: { on: !!f('drift.on'), mix: f('drift.mix'), center: f('drift.center'), spread: f('drift.spread'), rate: f('drift.rate'), depth: f('drift.depth'), peaks: f('drift.peaks') | 0, tilt: f('drift.tilt') },
@@ -1466,13 +1510,13 @@ var STRATA_DSP = (function () {
       delay: { on: !!f('delay.on'), mix: f('delay.mix'), time: f('delay.time'), fb: f('delay.feedback'), tone: f('delay.tone'), wobble: f('delay.wobble') },
       reverb: { on: !!f('reverb.on'), mix: f('reverb.mix'), size: f('reverb.size'), decay: f('reverb.decay'), damp: f('reverb.damp') },
     };
-    return { ch, lfo, fx, master: g('master.level'), normGain: (meta && meta.normGain) || 1, maxVoices: Math.min(16, (meta && meta.maxVoices) || 16) };
+    return { ch, lfo, msrc, fx, master: g('master.level'), normGain: (meta && meta.normGain) || 1, maxVoices: Math.min(16, (meta && meta.maxVoices) || 16) };
   }
   // destinations: channel*6 + kind (0 pitch,1 osc,2 cutoff,3 level,4 pan,5 mod1); 18 all.pitch, 19 all.osc, 20 all.cutoff
   function destIndex(d) {
     if (!d || d === 'none') return -1;
-    if (d === 'all.pitch') return 18; if (d === 'all.osc') return 19; if (d === 'all.cutoff') return 20;
-    const c = 'ABC'.indexOf(d[0]); const k = ['pitch', 'osc', 'cutoff', 'level', 'pan', 'mod1'].indexOf(d.slice(2));
+    const gi = IMPL.globalDests.indexOf(d); if (gi >= 0) return 18 + gi;
+    const c = 'ABC'.indexOf(d[0]); const k = d[1] === '.' ? IMPL.destKinds.indexOf(d.slice(2)) : -1;
     return c < 0 || k < 0 ? -1 : c * 6 + k;
   }
   function lfoValue(shape, ph, st) {
@@ -1490,6 +1534,7 @@ var STRATA_DSP = (function () {
   class StrataEngine {
     constructor(sr, seed, spec) {
       if (!spec || !spec.options) throw new Error('StrataEngine needs the schema spec (STRATA_CORE.dspSpec())');
+      const missing = checkSpec(spec); if (missing.length) throw new Error('Schema offers options this DSP does not implement: ' + missing.join(', '));
       this.spec = spec; this.sr = sr; this.src = buildSources(); this.cp = null; this.measure = false; this.bypassFx = false;
       this.quality = 1; this.voices = []; this.noteCounter = 0; this.sustainPedal = false; this.nanResets = 0;
       this.peak = 0; this.rms = 0; this.maxReduction = 0; this.prePeak = 0; this.grains = 0;
@@ -1510,7 +1555,7 @@ var STRATA_DSP = (function () {
         grains: Array.from({ length: MAX_GRAINS }, () => ({ on: false, pos: 0, inc: 0, w: 0, wi: 0, gl: 0, gr: 0, fr: 0 })), gNext: 0, gPos: 0,
         hA: 0, hB: 0,
         mod: [0, 1].map(() => ({ ph: 0, hold: [0, 0], cnt: 0, lp: [0, 0], comb: null, ci: 0, hil: null, ph2: 0 })),
-        f: new Float64Array(16), uG: new Float64Array(MAX_UNISON), ph1: new Float64Array(24), fm1: [0, 0], ampG: 0, gL: 0, gR: 0, cut: 0, eA: envState(), eF: envState(), eM: envState(),
+        f: new Float64Array(16), uG: new Float64Array(MAX_UNISON), ph1: new Float64Array(2 * MAX_PHASER_STAGES), fm1: [0, 0], ampG: 0, gL: 0, gR: 0, cut: 0, eA: envState(), eF: envState(), eM: envState(),
       }));
       return { active: false, note: 60, vel: 1, cp: null, age: 0, rel: false, held: false, xf: 1, xfT: 1, xfStep: 0, kill: false, ch: chs, time: 0,
         lfo: [0, 1, 2, 3].map(() => ({ ph: 0, a: 0, b: 0 })), drift: [0, 1, 2].map(() => ({ a: 0, b: 0, t: 0, len: 4, v: 0 })), rng: null };
@@ -1558,7 +1603,7 @@ var STRATA_DSP = (function () {
       const r = v.rng;
       for (let c = 0; c < 3; c++) {
         const s = v.ch[c], C = cp.ch[c];
-        for (let u = 0; u < MAX_UNISON; u++) { s.ph[u] = r(); s.uG[u] = -1; } // -1: snap to target on the first block
+        for (let u = 0; u < MAX_UNISON; u++) { s.ph[u] = r(); s.uG[u] = -1; } s.uUF = null; // -1: snap to target on the first block
         s.scan = r(); s.fmC = 0; s.fmM = 0; s.fmS = 0; s.fmPrev = 0; s.gNext = 0; s.gPos = 0; s.hA = r() * 0.5; s.hB = r() * 0.5;
         for (const g of s.grains) g.on = false;
         for (const m of s.mod) { m.ph = 0; m.hold[0] = m.hold[1] = 0; m.cnt = 0; m.lp[0] = m.lp[1] = 0; m.ci = 0; if (m.comb) m.comb.fill(0); if (m.hil) m.hil.fill(0); m.ph2 = 0; }
@@ -1597,6 +1642,8 @@ var STRATA_DSP = (function () {
         const fade = L.fade > 0.01 ? Math.min(1, v.time / L.fade) : 1; val *= fade;
         for (let j = 0; j < 2; j++) { const d = L.d[j]; if (d >= 0) mod[d] += val * L.a[j]; }
       }
+      // velocity (0..1) and key position (C4 = 0, ±24 semitones = ±1), constant per note
+      for (let k = 0; k < cp.msrc.length; k++) { const M = cp.msrc[k]; if (M.d[0] < 0 && M.d[1] < 0) continue; const val = k === 0 ? v.vel : clamp((v.note - 60) / 24, -1, 1); for (let j = 0; j < 2; j++) if (M.d[j] >= 0) mod[M.d[j]] += val * M.a[j]; }
       for (let j = 0; j < 3; j++) { const d = v.drift[j]; d.t += dt; if (d.t >= d.len) { d.t -= d.len; d.a = d.b; d.b = v.rng() * 2 - 1; } const x = 0.5 - 0.5 * Math.cos((Math.PI * d.t) / d.len); d.v = d.a + (d.b - d.a) * x; }
       let alive = false;
       const bL = this.bufL, bR = this.bufR, busL = this.busL, busR = this.busR;
@@ -1641,9 +1688,11 @@ var STRATA_DSP = (function () {
       const sr = this.sr, bL = this.bufL, bR = this.bufR, src = this.src;
       if (C.mode === 'wavetable') {
         // layout follows the patch's unison; the CPU guard only fades voices out (outermost first), so thinning never clicks
-        const W = C.wt; const UF = Math.max(1, Math.min(MAX_UNISON, Math.round(W.unison))); const keep = Math.max(1, Math.round(UF * (q < 1 ? q : 1)));
+        const W = C.wt; const UF = Math.max(1, Math.min(MAX_UNISON, Math.round(W.unison))); const keep = unisonKeep(UF, q);
         const ord = UNISON_ORDER[UF]; const ustep = n / (0.02 * sr); let sum0 = 0, sum1 = 0;
-        for (let u = 0; u < UF; u++) { const t = ord[u] < keep ? 1 : 0; let g0 = s.uG[u]; if (g0 < 0) g0 = t; const g1 = t > g0 ? Math.min(t, g0 + ustep) : Math.max(t, g0 - ustep); UG0[u] = g0; UG1[u] = g1; s.uG[u] = g1; sum0 += g0; sum1 += g1; }
+        const first = s.uUF == null; if (!first && s.uUF !== UF) for (let u = s.uUF; u < MAX_UNISON; u++) if (s.uG[u] < 0) s.uG[u] = 0; s.uUF = UF; // unison raised mid-note: new voices fade in
+        for (let u = UF; u < MAX_UNISON; u++) if (s.uG[u] > 0) s.uG[u] = 0; // (lowered: the crossfade path handles it, see isStructural)
+        for (let u = 0; u < UF; u++) { const t = ord[u] < keep ? 1 : 0; let g0 = s.uG[u]; if (g0 < 0) g0 = first ? t : 0; const g1 = t > g0 ? Math.min(t, g0 + ustep) : Math.max(t, g0 - ustep); UG0[u] = g0; UG1[u] = g1; s.uG[u] = g1; sum0 += g0; sum1 += g1; }
         const nrm0 = 1 / Math.sqrt(Math.max(1e-6, sum0)), nrm1 = 1 / Math.sqrt(Math.max(1e-6, sum1));
         s.scan += (W.scan * n) / sr; if (s.scan >= 1) s.scan -= 1;
         const tri = 1 - 4 * Math.abs(s.scan - 0.5);
@@ -1811,7 +1860,7 @@ var STRATA_DSP = (function () {
         return;
       }
       if (t === 'phaser') {
-        const stages = clamp(F.stages | 0, 2, 12); const ph = s.ph1; const fbk = F.res * 0.7;
+        const stages = clamp(F.stages | 0, 2, MAX_PHASER_STAGES); const ph = s.ph1; const fbk = F.res * 0.7;
         const tn = Math.tan((Math.PI * fc) / sr); const a = (tn - 1) / (tn + 1);
         for (let i = 0; i < n; i++) for (let c = 0; c < 2; c++) {
           const x = c ? bR[i] : bL[i]; let y = x + fbk * s.fm1[c]; const o = c * 12;
@@ -1853,29 +1902,38 @@ var STRATA_DSP = (function () {
       this.rv = { lines: base.map((b) => new Float32Array(Math.ceil(b * 1.5 * (sr / 48000)) + 4)), idx: new Int32Array(8), lp: new Float64Array(8), base, ap: [142, 107, 379, 277].map((d) => ({ b: new Float32Array(Math.ceil(d * (sr / 48000)) + 1), i: 0 })), x: new Float64Array(8), en: 0 };
       this.lim = { g: 1 }; this.lev = { env: 0, g: 1 }; this.maxLevel = 0; this.dc = { xL: 0, yL: 0, xR: 0, yR: 0 };
     }
+    clearOne(name) {
+      const d = this.dr, hz = this.hz;
+      if (name === 'drift') { for (const a of [d.inL, d.inR, d.outL, d.outR, d.dryL, d.dryR]) a.fill(0); d.hop = 0; d.arm = 0; }
+      else if (name === 'haze') { hz.L.fill(0); hz.R.fill(0); for (const g of hz.grains) g.on = false; for (const a of hz.ap) a.fill(0); hz.lpL = hz.lpR = hz.fbL = hz.fbR = 0; }
+      else if (name === 'chorus') { this.ch.L.fill(0); this.ch.R.fill(0); }
+      else if (name === 'delay') { this.dl.L.fill(0); this.dl.R.fill(0); this.dl.lpL = this.dl.lpR = 0; }
+      else if (name === 'reverb') { for (const l of this.rv.lines) l.fill(0); this.rv.lp.fill(0); for (const a of this.rv.ap) a.b.fill(0); }
+    }
     clearFx() {
       if (!this.dr) return;
-      const d = this.dr; for (const a of [d.inL, d.inR, d.outL, d.outR, d.dryL, d.dryR]) a.fill(0); d.hop = 0;
-      this.hz.L.fill(0); this.hz.R.fill(0); for (const g of this.hz.grains) g.on = false; for (const a of this.hz.ap) a.fill(0); this.hz.lpL = this.hz.lpR = this.hz.fbL = this.hz.fbR = 0;
-      this.ch.L.fill(0); this.ch.R.fill(0); this.dl.L.fill(0); this.dl.R.fill(0); this.dl.lpL = this.dl.lpR = 0;
-      for (const l of this.rv.lines) l.fill(0); this.rv.lp.fill(0); for (const a of this.rv.ap) a.b.fill(0);
+      const d = this.dr; for (const f of ['drift', 'haze', 'chorus', 'delay', 'reverb']) this.clearOne(f);
       this.lim.g = 1; this.lev = { env: 0, g: 1 }; this.maxLevel = 0; this.dc = { xL: 0, yL: 0, xR: 0, yR: 0 };
       d.w = 0; d.op = 0; d.t = 0; d.peaks = []; this.hz.w = 0; this.hz.next = 0; this.ch.w = 0; this.ch.ph = 0; this.dl.w = 0; this.dl.ph = 0; this.dl.tm = 0.45 * this.sr; this.rv.idx.fill(0); this.hz.apI = [0, 0, 0, 0];
       for (const st of [d, this.hz, this.ch, this.dl, this.rv]) { st.en = 0; st.mixS = st.fbS = st.sizeS = st.decS = null; } this.rv.lastSize = null;
     }
-    smix(st, key, target, n) { const k = 1 - Math.exp(-n / (0.05 * this.sr)); const cur = st[key] == null ? target : st[key]; const v = cur + (target - cur) * k; st[key] = v; return v; }
+    smix(st, key, target, n) { const k = 1 - Math.exp(-n / (0.05 * this.sr)); const cur = st[key] == null ? target : st[key]; const v = cur + (target - cur) * k; st[key + '0'] = cur; st[key] = v; return v; }
     ramp(st, on, n) { const target = on ? 1 : 0; const step = n / (0.03 * this.sr); if (st.en < target) st.en = Math.min(1, st.en + step); else if (st.en > target) st.en = Math.max(0, st.en - step); return st.en; }
     fxDrift(F, L, R, n) {
-      const d = this.dr; const en0 = d.en, en = this.ramp(d, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr; const mix = this.smix(d, 'mixS', F.mix, n);
-      for (let i = 0; i < n; i++) {
+      const d = this.dr;
+      // switching on from fully off: clear stale buffers, then fill the 1024-sample analysis window before fading in
+      if (d.en === 0 && F.on && !(d.arm > 0)) { this.clearOne('drift'); d.arm = 1024 + 256; }
+      const en0 = d.en, en = d.arm > 0 ? 0 : this.ramp(d, F.on, n); if (d.arm > 0) d.arm -= n; else if (en0 === 0 && en === 0) return;
+      const ei = (en - en0) / n;
+      const sr = this.sr; const mixE = this.smix(d, 'mixS', F.mix, n); const mixB = d.mixS0, mixI = (mixE - mixB) / n;
+      for (let i = 0; i < n; i++) { const mix = mixB + mixI * i;
         const xl = L[i], xr = R[i];
         d.inL[d.w] = xl; d.inR[d.w] = xr; const dl = d.dryL[d.w], drr = d.dryR[d.w]; d.dryL[d.w] = xl; d.dryR[d.w] = xr;
         d.w = (d.w + 1) & 1023;
         const wl = d.outL[d.op], wr = d.outR[d.op]; d.outL[d.op] = 0; d.outR[d.op] = 0; d.op = (d.op + 1) & 2047;
         if (++d.hop >= 256) { d.hop = 0; this.driftFrame(F); }
         const yl = dl * (1 - mix) + wl * mix, yr = drr * (1 - mix) + wr * mix;
-        L[i] = xl + (yl - xl) * en; R[i] = xr + (yr - xr) * en;
+        L[i] = xl + (yl - xl) * sstep(en0 + ei * i); R[i] = xr + (yr - xr) * sstep(en0 + ei * i);
       }
     }
     driftFrame(F) {
@@ -1906,15 +1964,15 @@ var STRATA_DSP = (function () {
       }
     }
     fxHaze(F, L, R, n) {
-      const h = this.hz; const en0 = h.en, en = this.ramp(h, F.on, n); if (en0 === 0 && en === 0) return;
+      const h = this.hz; if (h.en === 0 && F.on) this.clearOne('haze'); const en0 = h.en, en = this.ramp(h, F.on, n); if (en0 === 0 && en === 0) return; const ei = (en - en0) / n;
       const sr = this.sr, win = this.src.wins[0], N = h.N; const sizeS = (F.size * sr) / 1000;
       const ratios = F.ratios;
       const overlap = Math.max(1, (F.density * F.size) / 1000); const gain = 1 / Math.sqrt(Math.min(overlap, HAZE_GRAINS * this.quality));
-      const mix = this.smix(h, 'mixS', F.mix, n); const fb = this.smix(h, 'fbS', F.fb, n);
+      const mixE = this.smix(h, 'mixS', F.mix, n); const fbE = this.smix(h, 'fbS', F.fb, n); const mixB = h.mixS0, mixI = (mixE - mixB) / n; const fbB = h.fbS0, fbI = (fbE - fbB) / n;
       const dampK = 1 - F.damp * 0.85; const cap = Math.max(4, Math.round(HAZE_GRAINS * Math.min(1, this.quality)));
       const apD = h.apD || (h.apD = [Math.round(0.0113 * sr), Math.round(0.0171 * sr), Math.round(0.0129 * sr), Math.round(0.0197 * sr)].map((d) => Math.min(1199, d)));
-      for (let i = 0; i < n; i++) {
-        if (!F.freeze) { const wl = L[i] + h.fbL * fb, wr = R[i] + h.fbR * fb; h.L[h.w] = Math.tanh(wl); h.R[h.w] = Math.tanh(wr); }
+      for (let i = 0; i < n; i++) { const mix = mixB + mixI * i; const fb = fbB + fbI * i;
+        if (!F.freeze) { const ge = sstep(en0 + ei * i); const wl = L[i] * ge + h.fbL * fb, wr = R[i] * ge + h.fbR * fb; h.L[h.w] = Math.tanh(wl); h.R[h.w] = Math.tanh(wr); }
         h.w = h.w + 1 >= N ? 0 : h.w + 1;
         if (--h.next <= 0) {
           h.next = (sr / F.density) * (0.6 + 0.8 * this.rng());
@@ -1940,14 +1998,14 @@ var STRATA_DSP = (function () {
         for (let k = 0; k < 4; k++) { const b = h.ap[k]; const D = apD[k]; let ri = h.apI[k] - D; if (ri < 0) ri += 1200; const dv = b[ri]; const x = k < 2 ? wl : wr; const y = -0.6 * x + dv; b[h.apI[k]] = x + 0.6 * y; h.apI[k] = (h.apI[k] + 1) % 1200; if (k < 2) wl = y; else wr = y; }
         h.fbL = wl + 1e-20; h.fbR = wr;
         const yl = L[i] * (1 - mix) + wl * mix * 1.3, yr = R[i] * (1 - mix) + wr * mix * 1.3;
-        L[i] += (yl - L[i]) * en; R[i] += (yr - R[i]) * en;
+        L[i] += (yl - L[i]) * sstep(en0 + ei * i); R[i] += (yr - R[i]) * sstep(en0 + ei * i);
       }
     }
     fxChorus(F, L, R, n) {
-      const c = this.ch; const en0 = c.en, en = this.ramp(c, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr, N = c.N; const inc = F.rate / sr; const mix = this.smix(c, 'mixS', F.mix, n); const base = 0.012 * sr, dep = F.depth * 0.006 * sr;
-      for (let i = 0; i < n; i++) {
-        c.L[c.w] = L[i]; c.R[c.w] = R[i];
+      const c = this.ch; if (c.en === 0 && F.on) this.clearOne('chorus'); const en0 = c.en, en = this.ramp(c, F.on, n); if (en0 === 0 && en === 0) return; const ei = (en - en0) / n;
+      const sr = this.sr, N = c.N; const inc = F.rate / sr; const mixE = this.smix(c, 'mixS', F.mix, n); const base = 0.012 * sr, dep = F.depth * 0.006 * sr; const mixB = c.mixS0, mixI = (mixE - mixB) / n;
+      for (let i = 0; i < n; i++) { const mix = mixB + mixI * i;
+        { const ge = sstep(en0 + ei * i); c.L[c.w] = L[i] * ge; c.R[c.w] = R[i] * ge; }
         let ol = 0, or = 0;
         for (let k = 0; k < 3; k++) {
           const m = Math.sin(TWO_PI * (c.ph + k / 3));
@@ -1955,31 +2013,31 @@ var STRATA_DSP = (function () {
         }
         c.ph += inc; if (c.ph >= 1) c.ph -= 1; c.w = c.w + 1 >= N ? 0 : c.w + 1;
         const yl = L[i] * (1 - mix * 0.5) + (ol / 3) * mix, yr = R[i] * (1 - mix * 0.5) + (or / 3) * mix;
-        L[i] += (yl - L[i]) * en; R[i] += (yr - R[i]) * en;
+        L[i] += (yl - L[i]) * sstep(en0 + ei * i); R[i] += (yr - R[i]) * sstep(en0 + ei * i);
       }
     }
     fxDelay(F, L, R, n) {
-      const d = this.dl; const en0 = d.en, en = this.ramp(d, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr, N = d.N; const mix = this.smix(d, 'mixS', F.mix, n), fb = this.smix(d, 'fbS', F.fb, n); const k = 1 - Math.exp((-TWO_PI * 700 * Math.pow(2, F.tone * 4)) / sr);
-      for (let i = 0; i < n; i++) {
+      const d = this.dl; if (d.en === 0 && F.on) this.clearOne('delay'); const en0 = d.en, en = this.ramp(d, F.on, n); if (en0 === 0 && en === 0) return; const ei = (en - en0) / n;
+      const sr = this.sr, N = d.N; const mixE = this.smix(d, 'mixS', F.mix, n), fbE = this.smix(d, 'fbS', F.fb, n); const k = 1 - Math.exp((-TWO_PI * 700 * Math.pow(2, F.tone * 4)) / sr); const mixB = d.mixS0, mixI = (mixE - mixB) / n; const fbB = d.fbS0, fbI = (fbE - fbB) / n;
+      for (let i = 0; i < n; i++) { const mix = mixB + mixI * i; const fb = fbB + fbI * i;
         d.tm += ((F.time * sr) - d.tm) * 0.0005; d.ph += 0.5 / sr; if (d.ph >= 1) d.ph -= 1;
         const t = d.tm + F.wobble * 0.004 * sr * Math.sin(TWO_PI * d.ph);
         let rp = d.w - t; if (rp < 0) rp += N; const ri = rp | 0, rf = rp - ri, rj = ri + 1 >= N ? 0 : ri + 1;
         const yl = d.L[ri] + (d.L[rj] - d.L[ri]) * rf, yr = d.R[ri] + (d.R[rj] - d.R[ri]) * rf;
         d.lpL += k * (yl - d.lpL); d.lpR += k * (yr - d.lpR);
-        d.L[d.w] = Math.tanh(L[i] + fb * (0.75 * d.lpL + 0.25 * d.lpR)) + 1e-20; d.R[d.w] = Math.tanh(R[i] + fb * (0.75 * d.lpR + 0.25 * d.lpL));
+        { const ge = sstep(en0 + ei * i); d.L[d.w] = Math.tanh(L[i] * ge + fb * (0.75 * d.lpL + 0.25 * d.lpR)) + 1e-20; d.R[d.w] = Math.tanh(R[i] * ge + fb * (0.75 * d.lpR + 0.25 * d.lpL)); }
         d.w = d.w + 1 >= N ? 0 : d.w + 1;
-        L[i] += d.lpL * mix * en; R[i] += d.lpR * mix * en;
+        L[i] += d.lpL * mix * sstep(en0 + ei * i); R[i] += d.lpR * mix * sstep(en0 + ei * i);
       }
     }
     fxReverb(F, L, R, n) {
-      const v = this.rv; const en0 = v.en, en = this.ramp(v, F.on, n); if (en0 === 0 && en === 0) return;
-      const sr = this.sr; const mix = this.smix(v, 'mixS', F.mix, n); const size = this.smix(v, 'sizeS', F.size, n), decay = this.smix(v, 'decS', F.decay, n); const sc = (0.4 + size) * (sr / 48000);
+      const v = this.rv; if (v.en === 0 && F.on) this.clearOne('reverb'); const en0 = v.en, en = this.ramp(v, F.on, n); if (en0 === 0 && en === 0) return; const ei = (en - en0) / n;
+      const sr = this.sr; const mixE = this.smix(v, 'mixS', F.mix, n); const size = this.smix(v, 'sizeS', F.size, n), decay = this.smix(v, 'decS', F.decay, n); const sc = (0.4 + size) * (sr / 48000); const mixB = v.mixS0, mixI = (mixE - mixB) / n;
       const lens = v.lens || (v.lens = new Int32Array(8)), gains = v.gains || (v.gains = new Float64Array(8));
       if (Math.abs(v.lastSize - size) > 1e-4 || Math.abs(v.lastDecay - decay) > 1e-4 || v.lastSize == null) { v.lastSize = size; v.lastDecay = decay; for (let k = 0; k < 8; k++) { lens[k] = Math.min(v.lines[k].length - 2, Math.round(v.base[k] * sc)); gains[k] = Math.pow(10, (-3 * lens[k]) / (decay * sr)); } }
       const dk = 1 - F.damp * 0.8; const x = v.x;
-      for (let i = 0; i < n; i++) {
-        let inp = (L[i] + R[i]) * 0.3;
+      for (let i = 0; i < n; i++) { const mix = mixB + mixI * i;
+        let inp = (L[i] + R[i]) * 0.3 * sstep(en0 + ei * i);
         for (const ap of v.ap) { const b = ap.b; const dv = b[ap.i]; const y = -0.7 * inp + dv; b[ap.i] = inp + 0.7 * y; ap.i = ap.i + 1 >= b.length ? 0 : ap.i + 1; inp = y; }
         for (let k = 0; k < 8; k++) { const line = v.lines[k]; let ri = v.idx[k] - lens[k]; if (ri < 0) ri += line.length; x[k] = line[ri]; }
         // Hadamard 8 (fast butterflies)
@@ -1987,7 +2045,7 @@ var STRATA_DSP = (function () {
         const ol = (x[0] + x[2] + x[4] + x[6]) * 0.2, or = (x[1] + x[3] + x[5] + x[7]) * 0.2;
         for (let k = 0; k < 8; k++) { const line = v.lines[k]; v.lp[k] += dk * (x[k] * 0.35355339 * gains[k] - v.lp[k]); line[v.idx[k]] = v.lp[k] + inp + 1e-20; v.idx[k] = v.idx[k] + 1 >= line.length ? 0 : v.idx[k] + 1; }
         const yl = L[i] * (1 - mix * 0.5) + ol * mix, yr = R[i] * (1 - mix * 0.5) + or * mix;
-        L[i] += (yl - L[i]) * en; R[i] += (yr - R[i]) * en;
+        L[i] += (yl - L[i]) * sstep(en0 + ei * i); R[i] += (yr - R[i]) * sstep(en0 + ei * i);
       }
     }
 
@@ -2014,9 +2072,9 @@ var STRATA_DSP = (function () {
           for (let i = 0; i < m; i++) { const yl = busL[i] - dc.xL + 0.9995 * dc.yL; dc.xL = busL[i]; dc.yL = yl; busL[i] = yl; const yr = busR[i] - dc.xR + 0.9995 * dc.yR; dc.xR = busR[i]; dc.yR = yr; busR[i] = yr; }
           this.fxDrift(F.drift, busL, busR, m); this.fxHaze(F.haze, busL, busR, m); this.fxChorus(F.chorus, busL, busR, m); this.fxDelay(F.delay, busL, busR, m); this.fxReverb(F.reverb, busL, busR, m);
           const mg = cp.master; const lim = this.lim; const thr = 0.89;
-          // bus leveler (3:1 above −4.4 dBFS, 10 ms attack, 0.8 s release) catches slow FX build-up before the limiter
+          // bus leveler (3:1 above −4.4 dBFS, 3 ms attack, 0.8 s release) catches slow FX build-up before the limiter
           const lv = this.lev; let bp = 0; for (let i = 0; i < m; i++) { const a = Math.max(Math.abs(busL[i]), Math.abs(busR[i])) * mg; if (a > bp) bp = a; }
-          lv.env += (bp - lv.env) * (1 - Math.exp(-m / ((bp > lv.env ? 0.01 : 0.8) * sr)));
+          lv.env += (bp - lv.env) * (1 - Math.exp(-m / ((bp > lv.env ? 0.003 : 0.8) * sr)));
           const lgT = lv.env > 0.6 ? Math.pow(0.6 / lv.env, 2 / 3) : 1, lg0 = lv.g, lgi = (lgT - lg0) / m; lv.g = lgT; if (1 - lgT > this.maxLevel) this.maxLevel = 1 - lgT;
           for (let i = 0; i < m; i++) {
             const lg = lg0 + lgi * i; let l = busL[i] * mg * lg, r = busR[i] * mg * lg; const a = Math.max(Math.abs(l), Math.abs(r)); if (a > this.prePeak) this.prePeak = a;
@@ -2062,7 +2120,7 @@ var STRATA_DSP = (function () {
     }
   }
 
-  return { StrataEngine, buildSources, makeFFT, compilePatch, hazeRatios };
+  return { StrataEngine, buildSources, makeFFT, compilePatch, hazeRatios, checkSpec, IMPL, UNISON_ORDER, unisonKeep };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = STRATA_DSP;
 // == DSP END ==
@@ -2221,6 +2279,7 @@ function isStructural(a, b) {
   for (const e of C.SCHEMA) {
     const x = a[e.id], y = b[e.id];
     if (e.kind === 'enum' || e.kind === 'bool') { if (x !== y && e.layer !== 'macro') return true; }
+    else if (e.structural && x !== y) return true; // e.g. unison count: re-laying out voices needs a crossfade
     else if (e.kind === 'curve') { if (x.pts.length !== y.pts.length || x.sus !== y.sus || x.loop !== y.loop || x.mode !== y.mode) return true; }
   }
   return false;
@@ -2584,8 +2643,9 @@ function renderModPage() {
   if (en === 'mod') envCard.append(h('div', { class: 'ctl-row', style: 'margin-top:6px' }, paramControl('ch' + ch + '.env.modTarget'), paramControl('ch' + ch + '.env.modAmt')));
   w.append(envCard);
   setupEnvEditor(cv, id);
-  const lfoCard = h('div', { class: 'card' }, h('h3', null, 'LFOs'));
+  const lfoCard = h('div', { class: 'card' }, h('h3', null, 'LFOs and note sources'));
   const lg = h('div', { class: 'lfo-grid' });
+  for (const M of C.MOD_SOURCES) lg.append(h('div', null, h('div', { class: 'muted', style: 'font-size:11px;margin-bottom:2px' }, C.MOD_SOURCE_LABELS[M]), h('div', { class: 'ctl-row' }, C.PARAMS_OF_MODULE[M].map((e) => paramControl(e.id)))));
   for (let k = 1; k <= C.LFOS; k++) { const L = 'lfo' + k; lg.append(h('div', null, h('div', { class: 'muted', style: 'font-size:11px;margin-bottom:2px' }, 'LFO ' + k), h('div', { class: 'ctl-row' }, C.PARAMS_OF_MODULE[L].map((e) => paramControl(e.id))))); }
   lfoCard.append(lg); w.append(lfoCard);
   const macCard = h('div', { class: 'card' }, h('h3', null, 'Macros', h('span', { class: 'muted', style: 'text-transform:none;letter-spacing:0' }, 'Mod wheel → 1 · Aftertouch → 2')));
@@ -2593,12 +2653,15 @@ function renderModPage() {
   const targetOpts = C.BY_ID['macro1.t1'].options;
   for (let j = 1; j <= C.MACROS; j++) {
     const M = 'macro' + j; const col = h('div', null);
+    const slotHead = h('div', { class: 'slot slot-hd', 'aria-hidden': 'true' }, h('span', null, 'target'), h('span', null, 'depth'), h('span', null, 'curve'), h('span', null, ''));
     col.append(knob({ label: 'Macro ' + j, size: 34, get: () => S.current.params[M + '.value'], set: (n) => { S.current.params[M + '.value'] = n; sendPatch(S.current); }, def: 0, fmt: (n) => Math.round(n * 100) + '%' }));
     for (let s = 1; s <= C.MACRO_SLOTS; s++) {
       const t = S.current.params[M + '.t' + s]; if (t === 'none' && s > 1 && S.current.params[M + '.t' + (s - 1)] === 'none') break;
       const sel = h('select', { 'aria-label': 'Macro ' + j + ' target ' + s, onchange: () => { editCurrent((p) => { p.params[M + '.t' + s] = sel.value; }); renderModPage(); } }, targetOpts.map((o) => h('option', { value: o, selected: o === t }, o === 'none' ? '+ target' : o.replace(/^ch/, ''))));
       const rng = h('input', { type: 'range', min: -100, max: 100, value: Math.round(S.current.params[M + '.d' + s] * 100), 'aria-label': 'depth', oninput: () => { S.current.params[M + '.d' + s] = rng.value / 100; markEdited(); sendPatch(S.current); } });
-      col.append(h('div', { class: 'slot' }, sel, rng, h('span', { class: 'mono muted', style: 'font-size:10px' }, s)));
+      const crv = h('input', { type: 'range', class: 'curve', min: -100, max: 100, value: Math.round((S.current.params[M + '.c' + s] || 0) * 100), 'aria-label': 'Macro ' + j + ' target ' + s + ' curve', title: 'curve: right = fast start, left = slow start', oninput: () => { S.current.params[M + '.c' + s] = crv.value / 100; markEdited(); sendPatch(S.current); } });
+      if (s === 1) col.append(slotHead);
+      col.append(h('div', { class: 'slot' }, sel, rng, crv, h('span', { class: 'mono muted', style: 'font-size:10px' }, s)));
     }
     mg.append(col);
   }
@@ -2691,14 +2754,15 @@ function buildKeyboard() {
   kb.addEventListener('pointerup', up); kb.addEventListener('pointercancel', up);
   // keyboard access: one tab stop; ←/→ move a semitone, ↑/↓ an octave, Enter plays while held
   let cursor = 60, entered = null;
-  const paintCursor = () => { $$('#keyboard .cursor').forEach((k) => k.classList.remove('cursor')); const el = $('#keyboard [data-n="' + cursor + '"]'); if (el) el.classList.add('cursor'); kb.setAttribute('aria-valuetext', noteName(cursor)); };
+  const paintCursor = () => { $$('#keyboard .cursor').forEach((k) => k.classList.remove('cursor')); const el = $('#keyboard [data-n="' + cursor + '"]'); if (el) el.classList.add('cursor'); $('#kbLive').textContent = noteName(cursor); };
   kb.addEventListener('focus', paintCursor);
   kb.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return; // leave browser and OS shortcuts alone
     const k = e.key; const mv = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -12, ArrowUp: 12 }[k];
     if (mv) { e.preventDefault(); e.stopPropagation(); cursor = C.clamp(cursor + mv, KB_LOW, KB_LOW + KB_KEYS - 1); paintCursor(); return; }
-    if (k === 'Enter') { e.preventDefault(); e.stopPropagation(); if (e.repeat || entered != null) return; entered = cursor; const n = cursor; startAudio().then(() => { if (entered === n) physOn(n, 0.8, 'kfocus'); }); }
+    if (k === 'Enter') { e.preventDefault(); e.stopPropagation(); if (e.repeat || entered != null) return; entered = cursor; const n = cursor; startAudio().then(() => { physOn(n, 0.8, 'kfocus'); if (entered !== n) setTimeout(() => physOff(n, 'kfocus'), 150); }); } // released before audio was up: still play a short note
   });
-  const release = () => { if (entered != null) { const n = entered; entered = null; physOff(n, 'kfocus'); } };
+  const release = () => { if (entered != null) { const n = entered; entered = null; if (Audio.ready) physOff(n, 'kfocus'); } };
   kb.addEventListener('keyup', (e) => { if (e.key === 'Enter') { e.stopPropagation(); release(); } });
   kb.addEventListener('blur', release);
 }
@@ -2921,7 +2985,7 @@ async function boot() {
   if (!Store.ok) showBanner('Storage unavailable — history and user presets will not persist after you close this page.');
   try { S.user = (await Store.all('presets')).map((p) => Object.assign(C.normalizePatch(p), { factory: false })); } catch (e) { S.user = []; }
   rebuildLib();
-  try { const ents = await Store.all('history'); if (ents.length) S.hist = C.histRestore(ents); } catch (e) { /* ignore */ }
+  try { const ents = await Store.all('history'); for (const e of ents) if (e && e.patch) { const keep = e.patch.name; e.patch = C.normalizePatch(e.patch); e.patch.name = keep; } if (ents.length) S.hist = C.histRestore(ents); } catch (e) { /* ignore */ }
   const lastId = Prefs.get('lastEntry', null);
   S.current = C.normalizePatch(C.deepClone(S.factory[0])); S.presetLocks = C.deepClone(S.current.locks);
   if (lastId && S.hist.entries[lastId]) { S.current = C.deepClone(S.hist.entries[lastId].patch); S.entryId = lastId; }

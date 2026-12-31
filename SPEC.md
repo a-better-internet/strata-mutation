@@ -15,7 +15,7 @@ Strata is a single-file browser pad synthesizer built around a Mutator: the play
   - Filter types: off, LP12, LP24, BP12, BP24, HP12, HP24, notch, formant (vowel morph), phaser (2–12 all-pass stages). Cutoff, resonance, key-track, env amount.
   - Amp/Pan: on, level, pan, width, velocity sensitivity.
   - Master FX (fixed order): Drift Filter → Haze → Chorus → Tape Delay → Plate Reverb → soft limiter. Each FX has enable + mix.
-- **Modulation**: per channel 3 multi-point envelopes (amp, filter, free with selectable target), ≤16 breakpoints, per-segment curve, sustain point, loop region (forward/ping-pong). 4 LFOs (sine, tri, saw, square, S&H, smooth random), free-running, mono or per-voice, fade-in, 2 destinations each. 8 macros × up to 8 targets (range, curve). Sources: mod wheel → Macro 1, aftertouch → Macro 2, velocity, key position.
+- **Modulation**: per channel 3 multi-point envelopes (amp, filter, free with selectable target), ≤16 breakpoints, per-segment curve, sustain point, loop region (forward/ping-pong). 4 LFOs (sine, tri, saw, square, S&H, smooth random), free-running, mono or per-voice, fade-in, 2 destinations each. 8 macros × up to 8 targets (range, curve). Sources: mod wheel → Macro 1, aftertouch → Macro 2, velocity, key position (velocity and key position routable to 2 destinations each, added 2026-12-31).
 - **Mutator (complete)**: tag filter (AND), target set, centroid, mutate() per §5, whole-channel transplant, Mutation/Random Amount, Retry, naming, Module Lock grid with ENV/LFO/MACRO toggles and reset, per-module Mutate/Retry (right-click and module menu), Fine Tuning (8 knobs), history tree (list + graph), star, rename, save as preset, A/B hold, clear with "include starred", safety pass incl. offline loudness + re-roll, CPU guard.
 - **UI**: Browse / Patch / Modulate pages, header Mutate + meter, on-screen 4-octave keyboard, QWERTY, Web MIDI (notes, velocity, CC1, CC64 sustain, aftertouch), Hold latch with 150 ms crossfade on patch change, shortcuts.
 - **Library**: 64 factory presets (§8), user presets in IndexedDB, JSON import/export (preset, bank, history lineage), 24-bit WAV render of a held chord.
@@ -180,7 +180,7 @@ Mutator — behaviours (brief §2/§3)
 - [ ] A17 [ui] Star (Shift+S), rename, save-as-preset, clear history with/without "include starred", A/B hold B, `[`/`]` navigation, M/R shortcuts from every page.
 
 Safety and robustness
-- [x] A18 [auto] *(last run: 0 silent, 1/100 pre-limiter peak at +1.4 dBFS, 0 with > 6 dB limiting, 0 stuck, 0 NaN; worst bus-leveler reduction 3.6 dB)* 100 consecutive mutations (chained, m and r random, random tags) rendered in Node with the real DSP: none silent (sustain RMS > −60 dBFS), none clipping (pre-limiter peak ≤ 0 dBFS in ≥ 99, limiter reduction ≤ 6 dB in all), none stuck (after note-off the output keeps falling and is below −60 dB relative to its sustain level within release + 20 s), no NaN/Infinity. Chord C3+G3+E4, velocity 0.8, 2 s sustain, loudness gain applied.
+- [x] A18 [auto] *(last run 2026-12-31: 0 silent, 1/100 pre-limiter peak at +1.0 dBFS, 0 with > 6 dB limiting, 0 stuck, 0 NaN; worst bus-leveler reduction 3.7 dB)* 100 consecutive mutations (chained, m and r random, random tags) rendered in Node with the real DSP: none silent (sustain RMS > −60 dBFS), none clipping (pre-limiter peak ≤ 0 dBFS in ≥ 99, limiter reduction ≤ 6 dB in all), none stuck (after note-off the output keeps falling and is below −60 dB relative to its sustain level within release + 20 s), no NaN/Infinity. Chord C3+G3+E4, velocity 0.8, 2 s sustain, loudness gain applied.
 - [x] A19 [auto] Safety pass is idempotent; enforces feedback/resonance/60 Hz floor/sustain ≥ 0.2/loop ≥ 20 ms; all 64 factory presets pass unchanged.
 - [x] A20 [auto] Silent child ⇒ up to 3 re-rolls; after 4 failures the parent stays loaded and history is unchanged.
 - [x] A21 [auto] CPU guard keeps every child within budget, touching only unlocked modules / maxVoices, and logs a note.
@@ -255,6 +255,12 @@ Engine, library, I/O
 | Unison layout always follows the patch; the runtime guard only fades voices out over 20 ms (centre voice kept, outermost thinned first) | Re-laying out unison on a quality change jumped detune, pan and level and clicked | 2026-12-31 |
 | Click detection is automated by rendering each event with and without it (same seed) and measuring how much of the difference appears in the first 32 samples | Peak or difference-based detectors could not see a hard cut on bright pads; this one scores 0.95 for a hard cut and ≤ 0.06 for every ramped event | 2026-12-31 |
 | On-screen keyboard is one tab stop (arrows choose, Enter plays) instead of 48 | Keeps the tab order short; QWERTY stays the main keyboard path | 2026-12-31 |
+| Velocity and key position are routable sources (`vel`, `key` modules, 2 destinations each, LFO layer); macro slots get a curve (−1…1, the envelope-segment shape law) | Both were in v0.1 scope (§2 Modulation) but missing; found while scoping v0.2. Schema version 2; older patches and stored history normalize to "no routing, linear curve" | 2026-12-31 |
+| The DSP has one name-keyed `IMPL` table (LFO shapes, windows, tables, samples, destinations) and refuses to start if the schema offers an option it lacks | Reviewer: positional reads would silently change the sound if the schema were reordered. The schema says what exists, IMPL says how each is rendered, a test binds them | 2026-12-31 |
+| Unison thinning keeps a symmetric set (centre plus whole pairs); a unison-count change goes through the crossfade path (`structural: true` in the schema) | Reviewer: even counts kept a lopsided voice (pitch and pan shift); an in-place update could still step | 2026-12-31 |
+| FX on/off and FX mix/feedback ramp per sample (smoothstep for on/off); an FX switched on from fully off starts from cleared buffers with its input faded in; the Drift Filter fills its 1024-sample window before fading in | The new sine click test found every FX on/off clicking (Drift 102×, reverb 41×, others 6–24×) and block-stepped mix changes; now ≤ 2.1× vs 25–177× for a hard cut | 2026-12-31 |
+| Click testing uses two detectors: a pure sine through the full chain (2nd difference vs steady, < 4×) and the with/without-event onset ratio on a bright pad; an event that changes nothing fails | Reviewer: the onset ratio alone missed late steps, no-ops and FX | 2026-12-31 |
+| Bus leveler attack 10 ms → 3 ms | Adding parameters re-rolled the soak's children; 2/100 then overshot 0 dBFS pre-limiter (transients faster than the leveler). With 3 ms: 1/100 at +1.0 dBFS, A18 passes | 2026-12-31 |
 
 ## 11. Open questions for the user
 
@@ -268,4 +274,30 @@ All ten drafted questions and the critic's five were answered on 2026-12-30: **t
 - ~~Tab-order/focus audit~~ → done and automated (2026-12-31).
 - ~~Unison thinning clicks~~ → fixed (2026-12-31): onset 0.427 → 0.004.
 - Reviewer's alternative (not adopted for v0.1): immutable history entries plus one pure `effective(patch, overrides, fineOffsets, macros)` function, which would remove the remaining edit/Fine Tuning/lock interplay at the cost of a history format change.
+- 2026-12-31 hardening round 2 (reviewer findings) closed: IMPL table, symmetric unison thinning, unison changes crossfade, FX on/off and mix clicks, keyboard live region and modifier pass-through, focus audit compares focused vs unfocused style and covers the history tree, MIDI audibility asserted.
+- Still open: listening checks (A7, A22, A23, A25, A27, A30), a real MIDI controller, Firefox and Safari.
 
+
+## 13. Proposed v0.2 scope (awaiting user choice, 2026-12-31)
+v0.1 covers all five brief milestones. These are the candidates for the next phase, each with a rough size. The user picks; the chosen set becomes v0.2 IN scope with its own acceptance criteria.
+
+**Engine depth (brief §4, deferred in v0.1)**
+| Item | What it adds | Size | Notes |
+|---|---|---|---|
+| E1 Sync-granulator modifier | 9th modifier type: re-grains the channel signal in sync with its pitch | M | Costliest modifier per voice; needs CPU-estimate entry |
+| E2 Long and per-parameter envelopes | 68 breakpoints; any continuous parameter can get its own envelope | L | Editor needs zoom/scroll; curve blending cost grows |
+| E3 Drawn LFO shape | Draw a 32-step shape per LFO, mutable like a curve | M | Needs a small editor |
+| E4 Tempo sync | BPM setting; LFO rates and envelope times as note values | M | No host, so BPM is a manual setting |
+
+**Mutator extras (brief §10 open questions)**
+| Item | What it adds | Size | Notes |
+|---|---|---|---|
+| X1 Breed two entries | Pick two history entries, mutate one toward the other | S–M | Reuses mutate() with T = [other] |
+| X2 OR tag mode | Tags match any instead of all; primary weighted by tag overlap | S | Brief marks it optional |
+| X3 MIDI learn | Map any CC to macros (and, optionally, Fine Tuning knobs) | S–M | Brief keeps Fine Tuning off MIDI by default |
+| X4 Immutable history + one `effective()` function | Reviewer's architecture proposal | M | Changes stored history format |
+
+**Outside the brief**
+| Item | What it adds | Size | Notes |
+|---|---|---|---|
+| O1 Import your own samples | Drop an audio file to use as a granular or sample source; stored in IndexedDB | M | Keeps the file self-contained; presets referencing a missing sample fall back to a built-in one |

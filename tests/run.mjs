@@ -189,6 +189,17 @@ console.log('Schema: ' + C.SCHEMA.length + ' params, ' + C.MODULES.length + ' lo
   let switched = 0; for (let i = 0; i < 200; i++) { const q = C.deepClone(lib[i % 64]); q.params['fx.chorus.on'] = false; const T = C.filterLibrary(lib, ['Lush'], q.id); if (C.mutate(q, T, 0.55, 0, allLocksOff(q), 3000 + i).child.params['fx.chorus.on']) switched++; }
   check('A15 a mutation can switch an inactive FX on (' + switched + '/200 toward Lush)', switched > 0);
 }
+// ---------- macro curves ----------
+{
+  const p = C.deepClone(lib[0]); p.params['macro1.t1'] = 'chA.filter.cutoff'; p.params['macro1.d1'] = 0.1; p.params['macro1.value'] = 0.5;
+  const e = C.BY_ID['chA.filter.cutoff']; const base = C.norm(e, p.params['chA.filter.cutoff']);
+  const at = (c) => { p.params['macro1.c1'] = c; return C.norm(e, C.applyMacros(p)['chA.filter.cutoff']) - base; };
+  const lin = at(0), fast = at(0.8), slow = at(-0.8);
+  p.params['macro1.value'] = 1; const ends = [0.8, -0.8, 0].map((c) => at(c).toFixed(6));
+  check('Macro curves: linear at 0, fast start > linear > slow start at 50%, same end point at 100%', base + 0.1 <= 1 && Math.abs(lin - 0.05) < 1e-6 && fast > lin && lin > slow && new Set(ends).size === 1, [lin, fast, slow].map((x) => x.toFixed(3)).join(' / '));
+  const q = C.normalizePatch({ name: 'old', params: { 'macro1.t1': 'chA.filter.cutoff', 'macro1.d1': 0.5 } });
+  check('Older patches without the new params normalize to curve 0 and no velocity/key routing', q.params['macro1.c1'] === 0 && q.params['vel.dest1'] === 'none' && q.params['key.amt2'] === 0);
+}
 // ---------- A19 / A21 ----------
 {
   let ok = true, idem = true, detail = '';
@@ -241,6 +252,10 @@ console.log('Schema: ' + C.SCHEMA.length + ' params, ' + C.MODULES.length + ' lo
 // ---------- DSP: A26, A33, A18 ----------
 const SR = 48000;
 const eng = new D.StrataEngine(SR, 1, C.dspSpec());
+check('IMPL covers every option the schema offers to the DSP (lfo shapes, windows, tables, samples, destinations)', D.checkSpec(C.dspSpec()).length === 0, D.checkSpec(C.dspSpec()).join(', '));
+check('Engine refuses a schema option it does not implement', (() => { const sp = C.dspSpec(); sp.options['lfo1.shape'] = sp.options['lfo1.shape'].concat(['drawn']); try { new D.StrataEngine(SR, 1, sp); return false; } catch (e) { return /lfo1.shape=drawn/.test(e.message); } })());
+{ let ok = true; for (let U = 1; U <= 7; U++) for (const q of [1, 0.8, 0.6, 0.45, 0.3, 0.25]) { const keep = D.unisonKeep(U, q); const kept = []; for (let u = 0; u < U; u++) if (D.UNISON_ORDER[U][u] < keep) kept.push(U === 1 ? 0 : (2 * u) / (U - 1) - 1); const sum = kept.reduce((a, b) => a + b, 0); if (Math.abs(sum) > 1e-9 || kept.length !== keep) ok = false; }
+  check('Unison thinning keeps a symmetric set (detune and pan centre unchanged) for every unison count and quality', ok); }
 check("Single source: engine refuses to start without the schema spec; Haze ratios parsed from option text", (() => { try { new D.StrataEngine(SR, 1); return false; } catch (e) { return true; } })() && eq(D.hazeRatios("+12/+24"), [2, 2, 4]) && Math.abs(D.hazeRatios("+7")[0] - 1.4983) < 1e-4);
 function renderPatch(p, holdSec, tailSec) { eng.reset(7); eng.setPatch(C.applyMacros(p), p.meta, 'hard'); return eng.renderChord([48, 55, 64], holdSec, tailSec, { vel: 0.8 }); }
 const rmsOf = (L, R, a, b) => { let s = 0; for (let i = a; i < b; i++) s += L[i] * L[i] + R[i] * R[i]; return Math.sqrt(s / (2 * Math.max(1, b - a))); };
@@ -273,12 +288,22 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
   check('A30 offline render is deterministic across repeated renders', a.every((x, i) => x === r2.L[i]));
 }
 {
+  // velocity and key position as modulation sources (routed like an LFO)
+  const p = C.deepClone(lib[0]); for (const c of 'BC') p.params['ch' + c + '.amp.on'] = false; p.params['chA.amp.vel'] = 0;
+  const lvl = (note, vel) => { eng.reset(7); eng.bypassFx = true; eng.setPatch(C.applyMacros(p), p.meta, 'hard'); eng.noteOn(note, vel); const B = 4800, L = new Float32Array(B), R = new Float32Array(B); let sq = 0; for (let t = 0; t < SR; t += B) { eng.process(L, R, B); if (t >= SR / 2) for (let i = 0; i < B; i++) sq += L[i] * L[i]; } eng.bypassFx = false; return Math.sqrt(sq / (SR / 2)); };
+  const flat = [lvl(60, 0.2), lvl(60, 1)];
+  p.params['vel.dest1'] = 'A.level'; p.params['vel.amt1'] = -0.9; const velRouted = [lvl(60, 0.2), lvl(60, 1)];
+  p.params['vel.dest1'] = 'none'; p.params['key.dest1'] = 'A.level'; p.params['key.amt1'] = -0.9; const keyRouted = [lvl(48, 0.8), lvl(72, 0.8)];
+  check('Velocity source: with amp velocity sensitivity 0, routing velocity → level −0.9 makes hard notes quieter (' + velRouted.map((x) => x.toFixed(3)).join(' vs ') + ')', Math.abs(flat[0] - flat[1]) / flat[0] < 0.05 && velRouted[1] < 0.5 * velRouted[0]);
+  check('Key-position source: key → level −0.9 makes C5 quieter than C3 (' + keyRouted.map((x) => x.toFixed(3)).join(' vs ') + ')', keyRouted[1] < 0.5 * keyRouted[0]);
+}
+{
   // A22/A23 proxy: render each scenario with and without the event (same seed) and look at how fast the difference appears.
   // A click puts most of the change into the first 32 samples (ratio ≈ 1); a ramped change grows gradually.
   const B = 128;
   function runEv(p, secs, events) { eng.reset(7); eng.bypassFx = true; eng.setPatch(C.applyMacros(p), p.meta, 'hard'); const N = Math.round(secs * SR), out = new Float32Array(N), l = new Float32Array(B), r = new Float32Array(B);
     for (let t = 0; t < N; t += B) { for (const ev of events) if (ev.at >= t && ev.at < t + B) ev.fn(); eng.process(l, r, B); out.set(l.subarray(0, Math.min(B, N - t)), t); } eng.bypassFx = false; eng.quality = 1; return out; }
-  function onset(p, base, ev) { const a = runEv(p, 1.2, base), b = runEv(p, 1.2, base.concat([ev])); let m1 = 0, m2 = 0; for (let i = ev.at; i < ev.at + 0.05 * SR; i++) { const d = Math.abs(b[i] - a[i]); if (i < ev.at + 32 && d > m1) m1 = d; if (d > m2) m2 = d; } return m2 > 1e-6 ? m1 / m2 : 0; }
+  function onset(p, base, ev) { const a = runEv(p, 1.2, base), b = runEv(p, 1.2, base.concat([ev])); let m1 = 0, m2 = 0; for (let i = ev.at; i < ev.at + 0.05 * SR; i++) { const d = Math.abs(b[i] - a[i]); if (i < ev.at + 32 && d > m1) m1 = d; if (d > m2) m2 = d; } return m2 > 1e-4 ? m1 / m2 : 1; } // an event that changes nothing fails (scores 1)
   const at = SR; const wt = C.deepClone(lib.find((p) => p.params['chA.osc.mode'] === 'wavetable'));
   for (const c of 'ABC') wt.params['ch' + c + '.filter.type'] = 'off'; // no filter to hide a step
   wt.params['chA.osc.wt.unison'] = 7; wt.params['chA.osc.wt.detune'] = 25;
@@ -290,9 +315,32 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
     'retrigger': onset(wt, one, { at, fn: () => eng.noteOn(57, 0.8) }),
     'note-off': onset(wt, one, { at, fn: () => eng.noteOff(57) }),
   };
-  const hard = onset(wt, one, { at, fn: () => { for (const v of eng.voices) v.active = false; } });
+  // a cut near a zero crossing is a small step, so try a few phases and take the clearest
+  const hard = Math.max(...[0, 37, 91, 160].map((o) => onset(wt, one, { at: at + o * 128, fn: () => { for (const v of eng.voices) v.active = false; } })));
   check('A22/A23 proxy: no clicks on unison thinning, voice steal, crossfade, retrigger, note-off (' + Object.entries(res).map(([k, v]) => k + ' ' + v.toFixed(3)).join(', ') + '; all < 0.15)', Object.values(res).every((v) => v < 0.15));
   check('Click detector sanity: a hard voice cut is detected (' + hard.toFixed(2) + ' > 0.5)', hard > 0.5);
+}
+{
+  // Smooth-carrier click test (reviewer's alternative): a pure sine (FM, index 0) through the FULL chain incl. FX, leveler and limiter.
+  // Any step or kink anywhere in the render, at any time after an event, shows up in the second difference against the steady level.
+  const sine = (fx) => { const p = C.newPatch('sine'); const P = p.params; P['chA.amp.on'] = true; P['chB.amp.on'] = false; P['chC.amp.on'] = false;
+    Object.assign(P, { 'chA.osc.mode': 'fm', 'chA.osc.fm.ratio': 1, 'chA.osc.fm.index': 0, 'chA.osc.fm.feedback': 0, 'chA.osc.fm.beat': 0, 'chA.osc.fm.sub': 0, 'chA.filter.type': 'off', 'chA.mod1.type': 'off', 'chA.mod2.type': 'off', 'chA.amp.drift': 0, 'chA.env.modAmt': 0 });
+    for (const f of C.FX_MODULES) P['fx.' + f + '.on'] = fx.includes(f); for (let k = 1; k <= C.LFOS; k++) { P['lfo' + k + '.amt1'] = 0; P['lfo' + k + '.amt2'] = 0; } return C.safetyPass(p, {}); };
+  const runS = (p, secs, evs) => { eng.reset(7); eng.setPatch(p.params, p.meta, 'hard'); const N = Math.round(secs * SR), out = new Float32Array(N), B = 128, l = new Float32Array(B), r = new Float32Array(B);
+    for (let t = 0; t < N; t += B) { for (const ev of evs) if (ev.at >= t && ev.at < t + B) ev.fn(); eng.process(l, r, B); out.set(l.subarray(0, Math.min(B, N - t)), t); } return out; };
+  const d2 = (x, a, b) => { let m = 0; for (let i = Math.max(2, Math.round(a)); i < b; i++) { const d = Math.abs(x[i] - 2 * x[i - 1] + x[i - 2]); if (d > m) m = d; } return m; };
+  const rows = []; let worst = 0, hardMin = Infinity;
+  for (const fx of [[], ['drift', 'haze', 'chorus', 'delay', 'reverb']]) {
+    const p = sine(fx); const other = sine(['haze', 'chorus', 'delay', 'reverb']); Object.assign(other.params, { 'fx.reverb.mix': 0.6, 'fx.haze.mix': 0.5, 'fx.delay.feedback': 0.5, 'fx.chorus.mix': 0.6 });
+    const base = [45, 52, 57].map((n, k) => ({ at: k * 4800, fn: () => eng.noteOn(n, 0.8) }));
+    const ref = d2(runS(p, 2.4, base), SR, 2.4 * SR);
+    const q = C.deepClone(p); q.meta.maxVoices = 3; const at = (t, fn) => ({ at: Math.round(t * SR), fn });
+    const evs = base.concat([at(0.8, () => eng.noteOn(57, 0.8)), at(1.0, () => eng.noteOff(45)), at(1.2, () => eng.setPatch(other.params, other.meta, 'update')), at(1.6, () => eng.setPatch(q.params, q.meta, 'xfade')), at(1.9, () => eng.noteOn(64, 0.8)), at(1.91, () => eng.noteOn(67, 0.8)), at(2.1, () => { eng.quality = 0.3; })]);
+    const ratio = d2(runS(q, 2.4, evs), 0.2 * SR, 2.4 * SR) / ref; eng.quality = 1;
+    const hard = d2(runS(p, 2.4, base.concat([at(1.2, () => { for (const v of eng.voices) v.active = false; })])), 0.2 * SR, 2.4 * SR) / ref;
+    worst = Math.max(worst, ratio); hardMin = Math.min(hardMin, hard); rows.push((fx.length ? 'FX on' : 'FX off') + ' ' + ratio.toFixed(1) + '× (hard cut ' + hard.toFixed(0) + '×)');
+  }
+  check('Click test on a sine through the full chain: retrigger, note-off, FX switched on/off and remixed, crossfade, voice steal, quality drop stay < 4× steady, a hard cut > 10× (' + rows.join('; ') + ')', worst < 4 && hardMin > 10);
 }
 {
   let worst = 0; for (const p of lib) { const t0 = performance.now(); eng.measureRms(p.params, p.meta); worst = Math.max(worst, performance.now() - t0); }
