@@ -253,7 +253,7 @@ console.log('Schema: ' + C.SCHEMA.length + ' params, ' + C.MODULES.length + ' lo
 const SR = 48000;
 const eng = new D.StrataEngine(SR, 1, C.dspSpec());
 check('IMPL covers every option the schema offers to the DSP (lfo shapes, windows, tables, samples, destinations)', D.checkSpec(C.dspSpec()).length === 0, D.checkSpec(C.dspSpec()).join(', '));
-check('Engine refuses a schema option it does not implement', (() => { const sp = C.dspSpec(); sp.options['lfo1.shape'] = sp.options['lfo1.shape'].concat(['drawn']); try { new D.StrataEngine(SR, 1, sp); return false; } catch (e) { return /lfo1.shape=drawn/.test(e.message); } })());
+check('Engine refuses a schema option it does not implement', (() => { const sp = C.dspSpec(); sp.options['lfo1.shape'] = sp.options['lfo1.shape'].concat(['zigzag']); try { new D.StrataEngine(SR, 1, sp); return false; } catch (e) { return /lfo1.shape=zigzag/.test(e.message); } })());
 { let ok = true; for (let U = 1; U <= 7; U++) for (const q of [1, 0.8, 0.6, 0.45, 0.3, 0.25]) { const keep = D.unisonKeep(U, q); const kept = []; for (let u = 0; u < U; u++) if (D.UNISON_ORDER[U][u] < keep) kept.push(U === 1 ? 0 : (2 * u) / (U - 1) - 1); const sum = kept.reduce((a, b) => a + b, 0); if (Math.abs(sum) > 1e-9 || kept.length !== keep) ok = false; }
   check('Unison thinning keeps a symmetric set (detune and pan centre unchanged) for every unison count and quality', ok); }
 check("Single source: engine refuses to start without the schema spec; Haze ratios parsed from option text", (() => { try { new D.StrataEngine(SR, 1); return false; } catch (e) { return true; } })() && eq(D.hazeRatios("+12/+24"), [2, 2, 4]) && Math.abs(D.hazeRatios("+7")[0] - 1.4983) < 1e-4);
@@ -296,6 +296,67 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
   p.params['vel.dest1'] = 'none'; p.params['key.dest1'] = 'A.level'; p.params['key.amt1'] = -0.9; const keyRouted = [lvl(48, 0.8), lvl(72, 0.8)];
   check('Velocity source: with amp velocity sensitivity 0, routing velocity → level −0.9 makes hard notes quieter (' + velRouted.map((x) => x.toFixed(3)).join(' vs ') + ')', Math.abs(flat[0] - flat[1]) / flat[0] < 0.05 && velRouted[1] < 0.5 * velRouted[0]);
   check('Key-position source: key → level −0.9 makes C5 quieter than C3 (' + keyRouted.map((x) => x.toFixed(3)).join(' vs ') + ')', keyRouted[1] < 0.5 * keyRouted[0]);
+}
+
+// ---------- v0.2: B1 sync granulator, B2 drawn LFO, B3 breed ----------
+{
+  const base = C.deepClone(lib[0]); for (const c of 'BC') base.params['ch' + c + '.amp.on'] = false; base.params['chA.mod2.type'] = 'off';
+  const run = (fn, note) => { const p = C.deepClone(base); fn(p.params); const s = C.safetyPass(p, {}); eng.reset(7); eng.bypassFx = true; eng.setPatch(C.applyMacros(s), s.meta, 'hard'); eng.nanResets = 0; const o = eng.renderChord([note || 60], 0.8, 0.05); eng.bypassFx = false; return o; };
+  const sync = (a, b, mix) => (P) => { P['chA.mod1.type'] = 'sync'; P['chA.mod1.a'] = a; P['chA.mod1.b'] = b; P['chA.mod1.mix'] = mix; };
+  let ok = true, detail = '';
+  for (const note of [24, 60, 108]) for (const a of [0, 0.5, 1]) for (const b of [0, 0.5, 1]) { const { L, R } = run(sync(a, b, 1), note); const r = rmsOf(L, R, Math.round(0.2 * SR), Math.round(0.8 * SR));
+    if (!finite(L, R) || !(r > 1e-4) || eng.nanResets) { ok = false; detail = 'note ' + note + ' grain ' + a + ' shift ' + b + ' rms ' + r; } }
+  const off = run((P) => { P['chA.mod1.type'] = 'off'; }), zero = run(sync(0.5, 0.75, 0));
+  let md = 0; for (let i = 0; i < off.L.length; i++) md = Math.max(md, Math.abs(off.L[i] - zero.L[i]));
+  const bright = (o) => { let d = 0, e = 0; for (let i = Math.round(0.2 * SR) + 1; i < Math.round(0.8 * SR); i++) { d += (o.L[i] - o.L[i - 1]) ** 2; e += o.L[i] ** 2; } return Math.sqrt(d / e); };
+  // averaged, normalized magnitude spectrum; L1 distance between two renders (0 = same spectrum, 2 = disjoint)
+  const fft = D.makeFFT(4096); const spec = (o) => { const acc = new Float64Array(2048); for (let st = Math.round(0.2 * SR); st + 4096 < Math.round(0.8 * SR); st += 2048) { const re = new Float64Array(4096), im = new Float64Array(4096); for (let i = 0; i < 4096; i++) re[i] = o.L[st + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 4096)); fft.fwd(re, im); for (let k = 0; k < 2048; k++) acc[k] += Math.hypot(re[k], im[k]); } const t = acc.reduce((a, b) => a + b, 0); return acc.map((x) => x / t); };
+  const sdist = (a, b) => { const x = spec(a), y = spec(b); let d = 0; for (let k = 0; k < x.length; k++) d += Math.abs(x[k] - y[k]); return d; };
+  const gd = sdist(run(sync(0, 0.75, 1)), run(sync(1, 0.75, 1))), dry = sdist(run(sync(0, 0.75, 0)), run(sync(1, 0.75, 0)));
+  const s0 = bright(run(sync(0.5, 0, 1))), s1 = bright(run(sync(0.5, 1, 1)));
+  check('B1 sync granulator: notes 24–108 × grain × shift render finite non-silent audio; mix 0 equals off (max diff ' + md.toExponential(1) + '); grain length changes the spectrum (distance ' + gd.toFixed(2) + ', dry ' + dry.toFixed(2) + '), shift raises brightness (' + s0.toFixed(3) + ' → ' + s1.toFixed(3) + ')',
+    ok && md < 1e-6 && gd > 0.15 && dry < 1e-9 && s1 > s0 * 1.3, detail);
+}
+{
+  const steps = Array.from({ length: C.LFO_STEPS }, (_, i) => ((i * 7) % 11) / 5 - 1);
+  const st = { a: 0, b: 0 }; let e0 = 0, e1 = 0, jump = 0, sineErr = 0, prev = null;
+  for (let i = 0; i < C.LFO_STEPS; i++) { e0 = Math.max(e0, Math.abs(D.lfoValue(6, (i + 0.37) / C.LFO_STEPS, st, { steps, glide: 0 }) - steps[i]));
+    e1 = Math.max(e1, Math.abs(D.lfoValue(6, i / C.LFO_STEPS, st, { steps, glide: 1 }) - steps[i]), Math.abs(D.lfoValue(6, (i + 0.5) / C.LFO_STEPS, st, { steps, glide: 1 }) - (steps[i] + steps[(i + 1) % C.LFO_STEPS]) / 2)); }
+  const def = C.BY_ID['lfo1.steps'].def;
+  for (let k = 0; k <= 2000; k++) { const ph = k / 2001; const v = D.lfoValue(6, ph, st, { steps, glide: 1 }); if (prev != null) jump = Math.max(jump, Math.abs(v - prev)); prev = v; sineErr = Math.max(sineErr, Math.abs(D.lfoValue(6, ph, st, { steps: def, glide: 1 }) - Math.sin(2 * Math.PI * ph))); }
+  check('B2 drawn LFO follows its steps: glide 0 holds each step (err ' + e0.toExponential(1) + '), glide 1 passes through them smoothly (err ' + e1.toExponential(1) + ', max jump ' + jump.toFixed(3) + '); default shape ≈ sine (err ' + sineErr.toFixed(3) + ')', e0 < 1e-9 && e1 < 1e-9 && jump < 0.05 && sineErr < 0.05);
+  const par = C.deepClone(lib[0]), tgt = C.deepClone(lib[1]);
+  for (const p of [par, tgt]) p.params['lfo1.shape'] = 'drawn'; tgt.params['lfo1.steps'] = steps.slice();
+  const lay = { env: true, lfo: true, macro: false };
+  const child = (m, r, locked, layers, seed) => C.mutate(par, [tgt], m, r, { locked: locked || {}, layers: layers || lay }, seed || 5).child.params['lfo1.steps'];
+  const ident = eq(child(0, 0), par.params['lfo1.steps']);
+  let within = true; for (const seed of [1, 2, 3, 4]) { const c = child(1, 0, null, null, seed); for (let i = 0; i < c.length; i++) if (Math.abs(c[i] - steps[i]) > 0.25 * Math.abs(par.params['lfo1.steps'][i] - steps[i]) + 1e-4) within = false; }
+  const lockedSame = eq(child(1, 1, { lfo1: true }), par.params['lfo1.steps']) && eq(child(1, 1, {}, { env: true, lfo: false, macro: false }), par.params['lfo1.steps']);
+  const noisy = child(0.5, 1, null, null, 9); const inRange = noisy.length === 32 && noisy.every((x) => x >= -1 && x <= 1) && !eq(noisy, child(0.5, 0, null, null, 9));
+  const bad = C.normalizePatch({ params: { 'lfo1.steps': [1, 2, 3], 'lfo2.steps': Array(32).fill(5).map((x, i) => (i === 3 ? NaN : i === 4 ? -9 : x)) } });
+  const safe = bad.params['lfo1.steps'].length === 32 && eq(bad.params['lfo1.steps'], C.BY_ID['lfo1.steps'].def) && bad.params['lfo2.steps'][0] === 1 && bad.params['lfo2.steps'][3] === 0 && bad.params['lfo2.steps'][4] === -1;
+  const old = C.normalizePatch({ params: {} }); const rt = C.normalizePatch(JSON.parse(JSON.stringify(tgt)));
+  check('B2 drawn LFO mutation: m=0,r=0 identical; m=1,r=0 within jitter of the target; lock or LFO layer off leaves it byte-identical; noise stays in −1…1; sanitize, JSON round-trip and old patches', ident && within && lockedSame && inRange && safe && eq(old.params['lfo1.steps'], C.BY_ID['lfo1.steps'].def) && eq(rt.params['lfo1.steps'], steps),
+    [ident, within, lockedSame, inRange, safe].join(','));
+  const drawnPresets = lib.filter((p) => Object.keys(p.params).some((k) => /^lfo\d\.shape$/.test(k) && p.params[k] === 'drawn')).length, syncPresets = lib.filter((p) => Object.keys(p.params).some((k) => /mod\d\.type$/.test(k) && p.params[k] === 'sync')).length;
+  check('Factory showcases: ' + syncPresets + ' presets use the sync granulator, ' + drawnPresets + ' a drawn LFO', syncPresets >= 2 && drawnPresets >= 2);
+}
+{
+  const h = C.createHistory(); const cur = C.histAddRoot(h, lib[3]); const partner = C.histAddRoot(h, lib[20]);
+  const T = C.breedTargets(partner); const locks = { locked: { 'chA.filter': true }, layers: { env: true, lfo: true, macro: false } };
+  const a = C.mutate(cur.patch, T, 1, 0, locks, 77).child, b = C.mutate(cur.patch, T, 1, 0, locks, 77).child;
+  let within = true, lockOk = true, n = 0;
+  for (const e of C.SCHEMA) {
+    if (e.kind !== 'continuous' || e.layer !== 'main' || !e.mutable) continue;
+    if (e.module === 'chA.filter') { if (a.params[e.id] !== cur.patch.params[e.id]) lockOk = false; continue; }
+    if (C.isModuleInactive(cur.patch, e.module)) continue; n++;
+    const d = Math.abs(C.norm(e, a.params[e.id]) - C.norm(e, partner.patch.params[e.id])), d0 = Math.abs(C.norm(e, cur.patch.params[e.id]) - C.norm(e, partner.patch.params[e.id]));
+    if (d > 0.25 * d0 + 1e-4) within = false;
+  }
+  const prov = { kind: 'breed', partnerId: partner.id, seed: 77, m: 1, r: 0, targetIds: [partner.id], targetsHash: C.targetsHash(T) };
+  const e = C.histAddChild(h, cur.id, a, prov); const rt = C.histRetry(h, e.id, b, Object.assign({}, prov, { seed: 78 }));
+  check('B3 breed: deterministic, every unlocked continuous param (' + n + ') within jitter of the partner at m=1, locks respected, entry stores kind breed + partnerId and keeps it on Retry',
+    eq(a, b) && within && lockOk && e.kind === 'breed' && e.partnerId === partner.id && e.parentId === cur.id && rt.partnerId === partner.id && rt.seed === 78, [eq(a, b), within, lockOk, e.kind, e.partnerId].join(','));
 }
 {
   // A22/A23 proxy: render each scenario with and without the event (same seed) and look at how fast the difference appears.
@@ -341,6 +402,13 @@ const finite = (L, R) => { for (let i = 0; i < L.length; i++) if (!isFinite(L[i]
     worst = Math.max(worst, ratio); hardMin = Math.min(hardMin, hard); rows.push((fx.length ? 'FX on' : 'FX off') + ' ' + ratio.toFixed(1) + '× (hard cut ' + hard.toFixed(0) + '×)');
   }
   check('Click test on a sine through the full chain: retrigger, note-off, FX switched on/off and remixed, crossfade, voice steal, quality drop stay < 4× steady, a hard cut > 10× (' + rows.join('; ') + ')', worst < 4 && hardMin > 10);
+  // hard LFO steps on level (drawn with no glide, square, s&h) are slewed over 5 ms: no click
+  { const lr = [];
+    for (const [shape, extra] of [['drawn', { 'lfo1.glide': 0, 'lfo1.steps': Array.from({ length: C.LFO_STEPS }, (_, i) => (i % 8 < 4 ? 1 : -1)) }], ['square', {}], ['s&h', {}]]) {
+      const p = sine([]); Object.assign(p.params, { 'lfo1.shape': shape, 'lfo1.rate': 3, 'lfo1.dest1': 'A.level', 'lfo1.amt1': 0.8 }, extra);
+      const base = [{ at: 0, fn: () => eng.noteOn(57, 0.8) }]; const ref = d2(runS(sine([]), 2, base), SR, 2 * SR);
+      lr.push([shape, d2(runS(p, 2, base), SR, 2 * SR) / ref]); }
+    check('LFO steps on level stay click-free (' + lr.map(([n, x]) => n + ' ' + x.toFixed(1) + '×').join(', ') + '; < 4× steady)', lr.every(([, x]) => x < 4)); }
 }
 {
   let worst = 0; for (const p of lib) { const t0 = performance.now(); eng.measureRms(p.params, p.meta); worst = Math.max(worst, performance.now() - t0); }

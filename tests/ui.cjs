@@ -54,6 +54,20 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   ok('A6 [ navigates history; mutating an older entry branches', parentOfNew === branchFrom);
   await page.click('#histViewBtn'); await page.waitForTimeout(150);
   ok('A6 tree view shows a branch', (await page.locator('svg.tree .node').count()) === 7);
+  // B4 breed: entry menu on another entry → a breed child of the current entry, dashed link, Retry keeps the partner
+  { const before = await page.evaluate(() => ({ cur: window.__strata.S.entryId, n: Object.keys(window.__strata.S.hist.entries).length }));
+    const partner = await page.evaluate(() => Object.values(window.__strata.S.hist.entries).find((e) => e.parentId === null).id);
+    const node = page.locator('svg.tree .node[data-id="' + partner + '"]'); await node.click({ button: 'right' });
+    await page.click('#ctxMenu button:has-text("Breed current toward this")');
+    await page.waitForFunction((n) => !window.__strata.S.busy && Object.keys(window.__strata.S.hist.entries).length === n + 1, before.n);
+    const e = await page.evaluate(() => { const e = window.__strata.S.hist.entries[window.__strata.S.entryId]; return { kind: e.kind, partnerId: e.partnerId, parentId: e.parentId, seed: e.seed }; });
+    const dashed = await page.locator('svg.tree line.breed').count();
+    await page.keyboard.press('r'); await page.waitForFunction((s) => !window.__strata.S.busy && window.__strata.S.hist.entries[window.__strata.S.entryId].seed !== s, e.seed);
+    const e2 = await page.evaluate(() => { const e = window.__strata.S.hist.entries[window.__strata.S.entryId]; return { kind: e.kind, partnerId: e.partnerId }; });
+    await page.click('#histViewBtn'); await page.waitForTimeout(150); const meta = await page.locator('.hrow.current .meta').textContent();
+    await page.screenshot({ path: path.join(out, '04b-breed-list.png') }); await page.click('#histViewBtn'); await page.waitForTimeout(150);
+    ok('B4 Breed from the entry menu: breed child of the current entry, dashed tree link, "× partner" in the list, Retry keeps the partner (' + meta.trim() + ')',
+      e.kind === 'breed' && e.partnerId === partner && e.parentId === before.cur && dashed === 1 && e2.kind === 'breed' && e2.partnerId === partner && meta.includes('×'), JSON.stringify([e, e2, dashed])); }
   await page.screenshot({ path: path.join(out, '04-tree.png') });
   // fine tuning knob: arrow keys edit the current entry
   const ftk = page.locator('#fineGrid .knob:not(.disabled)').first(); await ftk.focus(); for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowUp');
@@ -76,6 +90,18 @@ const url = 'file://' + path.join(__dirname, '..', 'strata.html');
   await page.click('nav.tabs button[data-page=modulate]'); await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, '06-modulate.png') });
   ok('Modulate page renders envelope editor, LFOs, velocity/key sources and macro curves', await page.isVisible('#envCanvas') && (await page.locator('#page-modulate :text("Key position")').count()) === 1 && (await page.locator('#page-modulate input.curve').count()) >= 8);
+  // B4 drawn LFO shape editor: pick "drawn" on LFO 1, then edit by keyboard and by dragging
+  { await page.locator('#page-modulate .lfo-grid select[aria-label=shape]').first().selectOption('drawn'); await page.waitForTimeout(200);
+    const cv = page.locator('#page-modulate canvas.steps'); const shown = await cv.count();
+    const s0 = await page.evaluate(() => window.__strata.S.current.params['lfo1.steps'].slice());
+    await cv.first().focus(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight'); await page.keyboard.press('Shift+ArrowUp');
+    const s1 = await page.evaluate(() => window.__strata.S.current.params['lfo1.steps'].slice());
+    const bb = await cv.first().boundingBox(); await page.mouse.move(bb.x + bb.width * 0.52, bb.y + bb.height * 0.9); await page.mouse.down(); await page.mouse.move(bb.x + bb.width * 0.8, bb.y + bb.height * 0.9, { steps: 8 }); await page.mouse.up();
+    const s2 = await page.evaluate(() => window.__strata.S.current.params['lfo1.steps'].slice());
+    const dragged = s2.slice(17, 25).every((v) => v < -0.6); const focusRing = await cv.first().evaluate((el) => getComputedStyle(el).outlineStyle);
+    await page.screenshot({ path: path.join(out, '06b-drawn-lfo.png') });
+    ok('B4 drawn LFO editor: shown for the drawn shape only (' + shown + '), Shift+↑ raises step 3 (' + s0[2].toFixed(2) + ' → ' + s1[2].toFixed(2) + '), dragging draws steps 18–25 low, focus ring',
+      shown === 1 && Math.abs(s1[2] - Math.min(1, s0[2] + 0.25)) < 1e-6 && s1.filter((v, i) => v !== s0[i]).length === 1 && dragged && focusRing !== 'none', JSON.stringify(s2.slice(14, 27))); }
   await page.click('nav.tabs button[data-page=browse]');
   // shortcuts don't fire while typing
   const n0 = await page.evaluate(() => Object.keys(window.__strata.S.hist.entries).length);

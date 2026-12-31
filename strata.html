@@ -104,7 +104,7 @@ main { position: relative; overflow: hidden; }
 /* history */
 .hist-head { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
 .hist-list { display: flex; flex-direction: column; gap: 2px; }
-.hrow { display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; border: 1px solid transparent; }
+.hrow { display: grid; grid-template-columns: 18px 1fr auto 22px; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 4px; cursor: pointer; border: 1px solid transparent; }
 .hrow:hover { background: var(--panel2); }
 .hrow.current { border-color: var(--accent); background: rgba(124, 92, 255, 0.12); }
 .hrow .star { background: none; border: none; padding: 0; min-height: 0; color: var(--muted); font-size: 13px; }
@@ -113,6 +113,12 @@ main { position: relative; overflow: hidden; }
 .hrow .ed { color: var(--amber); font-size: 10px; }
 svg.tree text { fill: var(--text); font-size: 10px; }
 svg.tree .node { cursor: pointer; }
+canvas.steps { width: 100%; height: 56px; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: crosshair; margin-top: 4px; }
+
+.steps-row { display: flex; gap: 8px; align-items: center; } .steps-row .steps-wrap { flex: 1; min-width: 0; }
+canvas.steps:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+svg.tree line.breed { stroke: var(--teal); stroke-dasharray: 3 3; }
+.hrow .more { background: none; border: none; padding: 0 4px; min-height: 0; color: var(--muted); }
 svg.tree circle { fill: var(--panel2); stroke: var(--muted); stroke-width: 1.5; }
 svg.tree .node.current circle { fill: var(--accent); stroke: var(--accent); }
 svg.tree .node.starred circle { stroke: var(--amber); }
@@ -290,11 +296,13 @@ var STRATA_CORE = (function () {
   const TABLES = ['Silk', 'Glass', 'Choir', 'Hollow', 'Metal', 'Organ'];
   const SAMPLES = ['Air', 'Glass', 'Vocal', 'Breath'];
   const GRAIN_SOURCES = ['Air', 'Glass', 'Vocal', 'Breath', 'Table'];
-  const MOD_TYPES = ['off', 'ring', 'am', 'tanh', 'fold', 'crush', 'shift', 'comb'];
+  const MOD_TYPES = ['off', 'ring', 'am', 'tanh', 'fold', 'crush', 'shift', 'comb', 'sync'];
   // what ctl 1 / ctl 2 mean for each modifier type (UI labels; the DSP reads a and b)
-  const MOD_CTL_LABELS = { ring: ['ratio', 'offset'], am: ['rate', 'depth'], tanh: ['drive', 'tone'], fold: ['drive', 'bias'], crush: ['bits', 'rate div'], shift: ['shift', 'spread'], comb: ['pitch', 'feedback'] };
+  const MOD_CTL_LABELS = { ring: ['ratio', 'offset'], am: ['rate', 'depth'], tanh: ['drive', 'tone'], fold: ['drive', 'bias'], crush: ['bits', 'rate div'], shift: ['shift', 'spread'], sync: ['grain', 'shift'], comb: ['pitch', 'feedback'] };
   const FILTER_TYPES = ['off', 'lp12', 'lp24', 'bp12', 'bp24', 'hp12', 'hp24', 'notch', 'formant', 'phaser'];
-  const LFO_SHAPES = ['sine', 'tri', 'saw', 'square', 's&h', 'smooth'];
+  const LFO_SHAPES = ['sine', 'tri', 'saw', 'square', 's&h', 'smooth', 'drawn'];
+  const LFO_STEPS = 32;
+  const defaultSteps = () => Array.from({ length: LFO_STEPS }, (_, i) => +Math.sin((2 * Math.PI * i) / LFO_STEPS).toFixed(4)); // one sine cycle
   const ENV_TARGETS = ['none', 'pitch', 'osc', 'mod1', 'pan'];
   const LFO_DESTS = ['none'];
   for (const c of CHANNELS) for (const d of ['pitch', 'osc', 'cutoff', 'level', 'pan', 'mod1']) LFO_DESTS.push(c + '.' + d);
@@ -304,7 +312,7 @@ var STRATA_CORE = (function () {
   const MOD_SOURCE_LABELS = { vel: 'Velocity', key: 'Key position' };
   const WINDOWS = ['hann', 'tri', 'tukey'];
   const MAX_ENV_POINTS = 16;
-  const SCHEMA_VERSION = 2; // 2: velocity / key-position sources, macro curves
+  const SCHEMA_VERSION = 3; // 2: velocity / key-position sources, macro curves; 3: sync granulator, drawn LFO steps
   const DEFAULT_FOCUS = 0.35;
   const CPU_BUDGET = 900;
   const MACROS = 8, MACRO_SLOTS = 8, LFOS = 4;
@@ -430,6 +438,8 @@ var STRATA_CORE = (function () {
   for (let k = 1; k <= LFOS; k++) {
     const L = 'lfo' + k;
     P(L + '.shape', L, { layer: 'lfo', kind: 'enum', options: LFO_SHAPES, def: 'sine', label: 'shape' });
+    P(L + '.steps', L, { layer: 'lfo', kind: 'steps', def: defaultSteps(), label: 'drawn shape', activeWhen: { id: L + '.shape', in: ['drawn'] } });
+    P(L + '.glide', L, { layer: 'lfo', min: 0, max: 1, def: 0.5, label: 'glide', activeWhen: { id: L + '.shape', in: ['drawn'] } });
     P(L + '.rate', L, { layer: 'lfo', min: 0.01, max: 20, scale: 'log', def: 0.2, unit: 'Hz', label: 'rate' });
     P(L + '.mode', L, { layer: 'lfo', kind: 'enum', options: ['mono', 'voice'], def: 'mono', label: 'mode' });
     P(L + '.fade', L, { layer: 'lfo', min: 0, max: 10, scale: 'sq', def: 0, unit: 's', label: 'fade in' });
@@ -528,6 +538,7 @@ var STRATA_CORE = (function () {
     if (e.kind === 'enum') return String(v);
     if (e.kind === 'bool') return v ? 'on' : 'off';
     if (e.kind === 'curve') return 'curve';
+    if (e.kind === 'steps') return 'shape';
     const a = Math.abs(v);
     const s = a >= 1000 ? (v / 1000).toFixed(a >= 10000 ? 1 : 2) + 'k' : a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2);
     return s + (e.unit ? ' ' + e.unit : '');
@@ -624,10 +635,15 @@ var STRATA_CORE = (function () {
   function newPatch(name) {
     return { schemaVersion: SCHEMA_VERSION, id: 'init', name: name || 'Init', designerTags: [], tags: [], params: defaultParams(), locks: defaultLocks(), layers: defaultLayers(), meta: { normGain: 1, maxVoices: 16, notes: [] } };
   }
+  function validSteps(v, fallback) {
+    if (!Array.isArray(v) || v.length !== LFO_STEPS) return fallback.slice();
+    return v.map((x) => { x = +x; return isFinite(x) ? clamp(x, -1, 1) : 0; });
+  }
   function sanitizeValue(e, v) {
     if (e.kind === 'enum') return e.options.includes(v) ? v : e.def;
     if (e.kind === 'bool') return typeof v === 'boolean' ? v : !!e.def;
     if (e.kind === 'curve') return validCurve(v, e.def);
+    if (e.kind === 'steps') return validSteps(v, e.def);
     let x = +v; if (!isFinite(x)) x = e.def;
     let hi = e.max; if (e.safety && e.safety.max != null) hi = Math.min(hi, e.safety.max);
     x = clamp(x, e.min, hi);
@@ -679,6 +695,8 @@ var STRATA_CORE = (function () {
     return library.filter((p) => p.id !== currentId && tags.every((t) => (p.tags || presetTags(p)).includes(t)))
       .slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
+  // breeding: the partner entry is the whole target set (primary = centroid = partner); tags play no part
+  function breedTargets(partnerEntry) { return [{ id: partnerEntry.id, name: partnerEntry.name, params: partnerEntry.patch.params }]; }
   function targetsHash(T) { let h = 0x811c9dc5; for (const t of T) h = hashInts(h, hashString(t.id + JSON.stringify(t.params))); return h >>> 0; }
   function centroid(T, primary) {
     const out = {};
@@ -694,6 +712,8 @@ var STRATA_CORE = (function () {
         out[e.id] = best;
       } else if (e.kind === 'curve') {
         out[e.id] = averageCurves(T.map((t) => t.params[e.id]), T.map(() => 1 / n));
+      } else if (e.kind === 'steps') {
+        const a = new Array(LFO_STEPS).fill(0); for (const t of T) for (let i = 0; i < LFO_STEPS; i++) a[i] += t.params[e.id][i] / n; out[e.id] = a;
       }
     }
     return out;
@@ -705,6 +725,7 @@ var STRATA_CORE = (function () {
       if (e.kind === 'continuous' || e.kind === 'stepped') out[e.id] = lerp(norm(e, primary.params[e.id]), cen[e.id], focus);
       else if (e.kind === 'enum' || e.kind === 'bool') out[e.id] = focus < 0.5 ? primary.params[e.id] : cen[e.id];
       else if (e.kind === 'curve') out[e.id] = blendCurve(primary.params[e.id], cen[e.id], focus);
+      else if (e.kind === 'steps') out[e.id] = primary.params[e.id].map((x, i) => lerp(x, cen[e.id][i], focus));
     }
     return out;
   }
@@ -763,6 +784,12 @@ var STRATA_CORE = (function () {
         let c = blendCurve(A, tgt[e.id], t);
         c = perturbCurve(c, sub, noiseAmt);
         child.params[e.id] = c; touched.add(e.id);
+      } else if (e.kind === 'steps') {
+        // each step moves like a continuous value (range −1…1, so noise is doubled); per-step noise from a sub-RNG keeps draws per param fixed
+        if (t === 0 && noiseAmt === 0) return;
+        const sub = mulberry32(hashInts(seed, e.index, Math.floor(u4 * 4294967296)));
+        child.params[e.id] = A.map((x, i) => { const g = gaussFrom(sub(), sub()); return +clamp(x + (tgt[e.id][i] - x) * t + g * noiseAmt * 2, -1, 1).toFixed(5); });
+        touched.add(e.id);
       }
     }
 
@@ -831,7 +858,7 @@ var STRATA_CORE = (function () {
       else if (mode === 'fm') voice += 1.5;
       else if (mode === 'sample') voice += 1.2;
       else voice += 1 + 0.5 * Math.min(12, (P[ch + '.osc.gr.density'] * P[ch + '.osc.gr.size']) / 1000);
-      for (const mm of ['mod1', 'mod2']) { const t = P[ch + '.' + mm + '.type']; if (t !== 'off') voice += t === 'comb' || t === 'shift' ? 0.5 : 0.3; }
+      for (const mm of ['mod1', 'mod2']) { const t = P[ch + '.' + mm + '.type']; if (t !== 'off') voice += t === 'sync' ? 0.6 : t === 'comb' || t === 'shift' ? 0.5 : 0.3; }
       const ft = P[ch + '.filter.type'];
       if (ft !== 'off') voice += ft === 'formant' ? 1.5 : ft === 'phaser' ? 0.15 * P[ch + '.filter.stages'] : /24/.test(ft) ? 1 : 0.5;
     }
@@ -956,7 +983,7 @@ var STRATA_CORE = (function () {
   }
   function provenance(prov) {
     return { seed: prov.seed, m: prov.m, r: prov.r, focus: prov.focus, tags: (prov.tags || []).slice(), targetIds: (prov.targetIds || []).slice(), targetsHash: prov.targetsHash, primaryId: prov.primaryId,
-      locks: deepClone(prov.locks || null), module: prov.module || null, parentPatch: prov.parentPatchHash || null, kind: prov.kind || 'mutate' };
+      locks: deepClone(prov.locks || null), module: prov.module || null, parentPatch: prov.parentPatchHash || null, kind: prov.kind || 'mutate', partnerId: prov.partnerId || null };
   }
   function histCanRetry(h, id) { const e = h.entries[id]; return !!(e && e.parentId && e.kind !== 'load' && !e.starred && histIsLeaf(h, id)); }
   function histRetry(h, id, patch, prov) {
@@ -1247,7 +1274,7 @@ var STRATA_CORE = (function () {
   let FACTORY_CACHE = null;
   function buildFactory() {
     if (FACTORY_CACHE) return FACTORY_CACHE.map(deepClone);
-    const out = [];
+    const out = []; let grainy = 0, pulsing = 0;
     for (let i = 0; i < 64; i++) {
       const a = Math.floor(i / 4);
       const p = archetype(a);
@@ -1256,6 +1283,13 @@ var STRATA_CORE = (function () {
       p.id = 'f' + String(i + 1).padStart(2, '0');
       p.designerTags = FACTORY_TAGS[i].slice();
       for (const t of p.designerTags) applyTagRecipe(p, t, rng());
+      // v0.2 showcases: the first two Grainy presets get a sync granulator, the first two Pulsing ones a drawn LFO rhythm
+      const P = p.params;
+      if (p.designerTags.includes('Grainy') && grainy < 2) { const slot = P['chA.mod2.type'] === 'off' ? 'mod2' : P['chA.mod1.type'] === 'off' ? 'mod1' : null;
+        if (slot) { grainy++; Object.assign(P, { ['chA.' + slot + '.type']: 'sync', ['chA.' + slot + '.mix']: 0.55, ['chA.' + slot + '.a']: 0.25 + 0.2 * grainy, ['chA.' + slot + '.b']: 0.75 }); } }
+      if (p.designerTags.includes('Pulsing') && pulsing < 2 && P['lfo3.dest1'] !== 'none') { pulsing++;
+        const pat = pulsing === 1 ? [1, 0.2, 0.6, 0.2, 1, 0.2, 0.8, -0.6] : [1, 0.8, 0.4, -0.2, -0.8, -0.4, 0.3, 0.7];
+        Object.assign(P, { 'lfo3.shape': 'drawn', 'lfo3.steps': Array.from({ length: LFO_STEPS }, (_, k) => pat[Math.floor(k / 4)]), 'lfo3.glide': pulsing === 1 ? 0.15 : 0.6, 'lfo3.rate': Math.min(P['lfo3.rate'], 1.2) }); }
       if (i % 4) { // variants: small deterministic offsets so 4 presets per archetype differ
         const v = mutate(p, [p], 0, 0.5, { locked: {}, layers: { env: true, lfo: false, macro: false } }, hashInts(99, i), { id: p.id }).child;
         p.params = v.params;
@@ -1272,7 +1306,7 @@ var STRATA_CORE = (function () {
 
   return {
     TAG_GROUPS, DESCRIPTIVE_GROUPS, CONTRADICTIONS, TAG_GROUP_OF, isContradiction, CHANNELS, CH_MODULES, FX_MODULES, MODULES, OSC_MODES, TABLES, SAMPLES,
-    MOD_TYPES, MOD_CTL_LABELS, MOD_SOURCES, MOD_SOURCE_LABELS, macroCurve, FILTER_TYPES, LFO_DESTS, ENV_TARGETS, HAZE_PITCH, SCHEMA, BY_ID, PARAMS_OF_MODULE, DEFAULT_FOCUS, CPU_BUDGET, MAX_ENV_POINTS, LFOS, MACROS, MACRO_SLOTS,
+    MOD_TYPES, MOD_CTL_LABELS, LFO_STEPS, validSteps, breedTargets, MOD_SOURCES, MOD_SOURCE_LABELS, macroCurve, FILTER_TYPES, LFO_DESTS, ENV_TARGETS, HAZE_PITCH, SCHEMA, BY_ID, PARAMS_OF_MODULE, DEFAULT_FOCUS, CPU_BUDGET, MAX_ENV_POINTS, LFOS, MACROS, MACRO_SLOTS,
     mulberry32, hashInts, hashString, clamp, lerp, smoothstep, deepClone, norm, denorm, formatValue, roundStep, sanitizeValue,
     validCurve, blendCurve, averageCurves, curveTimes, newPatch, normalizePatch, isModuleInactive, isParamActive, switchOf, channelOf, deriveSourceTags, presetTags,
     dspSpec, filterLibrary, targetsHash, centroid, effectiveTarget, mutate, safetyPass, estimateCost, fixAmpEnv, lockedSetOf, onlyModuleUnlocked, safeMutate, TARGET_RMS, SILENT_RMS, gainFor,
@@ -1299,16 +1333,18 @@ var STRATA_DSP = (function () {
   // What this DSP implements, by name. The schema decides what exists; this table binds each option to its code path.
   // The engine refuses to start if the schema offers an option missing here (tested in tests/run.mjs).
   const IMPL = {
-    lfoShapes: ['sine', 'tri', 'saw', 'square', 's&h', 'smooth'], // lfoValue() case order
+    lfoShapes: ['sine', 'tri', 'saw', 'square', 's&h', 'smooth', 'drawn'], // lfoValue() case order
+    modTypes: ['off', 'ring', 'am', 'tanh', 'fold', 'crush', 'shift', 'comb', 'sync'], // renderMod() cases
     windows: ['hann', 'tri', 'tukey'], //                          SOURCES.wins build order
     tables: ['Silk', 'Glass', 'Choir', 'Hollow', 'Metal', 'Organ'], // buildTables() recipe order
     samples: ['Air', 'Glass', 'Vocal', 'Breath'], //               buildSamples() recipe order
     destKinds: ['pitch', 'osc', 'cutoff', 'level', 'pan', 'mod1'], // per-channel modulation slots
     globalDests: ['all.pitch', 'all.osc', 'all.cutoff'], //        slots 18, 19, 20
   };
-  const MAX_PHASER_STAGES = 12; // phaser state buffer holds 2 × this
+  const MAX_PHASER_STAGES = 12;
+  const SYNC_BUF = 2048; // sync granulator ring buffer per voice-channel-slot (stereo) // phaser state buffer holds 2 × this
   // which IMPL list serves each schema enum suffix ('Table' = granular reads a wavetable instead of a sample)
-  const IMPL_OF = { 'osc.wt.table': 'tables', 'osc.gr.table': 'tables', 'osc.gr.window': 'windows', 'osc.smp.source': 'samples', 'osc.gr.source': 'samples', shape: 'lfoShapes' };
+  const IMPL_OF = { 'osc.wt.table': 'tables', 'osc.gr.table': 'tables', 'osc.gr.window': 'windows', 'osc.smp.source': 'samples', 'osc.gr.source': 'samples', shape: 'lfoShapes', 'mod1.type': 'modTypes', 'mod2.type': 'modTypes' };
   const IMPL_EXTRA = { 'osc.gr.source': ['Table'] };
   function implFor(id) { for (const k in IMPL_OF) if (id.endsWith('.' + k) || id === k) return k; return null; }
   function checkSpec(spec) {
@@ -1500,7 +1536,7 @@ var STRATA_DSP = (function () {
         envAmp: compileEnv(g(p + 'env.amp')), envFlt: compileEnv(g(p + 'env.filter')), envMod: compileEnv(g(p + 'env.mod')), modTarget: g(p + 'env.modTarget'), modAmt: g(p + 'env.modAmt'),
       };
     });
-    const lfo = [1, 2, 3, 4].map((k) => { const p = 'lfo' + k + '.'; return { shape: ix(p + 'shape', 'lfoShapes'), rate: g(p + 'rate'), voice: g(p + 'mode') === 'voice', fade: g(p + 'fade'), d: [destIndex(g(p + 'dest1')), destIndex(g(p + 'dest2'))], a: [g(p + 'amt1'), g(p + 'amt2')] }; });
+    const lfo = [1, 2, 3, 4].map((k) => { const p = 'lfo' + k + '.'; return { steps: Float64Array.from(P[p + 'steps'] || [0]), glide: g(p + 'glide') || 0, shape: ix(p + 'shape', 'lfoShapes'), rate: g(p + 'rate'), voice: g(p + 'mode') === 'voice', fade: g(p + 'fade'), d: [destIndex(g(p + 'dest1')), destIndex(g(p + 'dest2'))], a: [g(p + 'amt1'), g(p + 'amt2')] }; });
     const msrc = spec.modSources.map((m) => ({ d: [destIndex(g(m + '.dest1')), destIndex(g(m + '.dest2'))], a: [g(m + '.amt1') || 0, g(m + '.amt2') || 0] }));
     const f = (k) => g('fx.' + k);
     const fx = {
@@ -1519,8 +1555,11 @@ var STRATA_DSP = (function () {
     const c = 'ABC'.indexOf(d[0]); const k = d[1] === '.' ? IMPL.destKinds.indexOf(d.slice(2)) : -1;
     return c < 0 || k < 0 ? -1 : c * 6 + k;
   }
-  function lfoValue(shape, ph, st) {
+  function lfoValue(shape, ph, st, L) {
     switch (shape) {
+      case 6: { // drawn: 32 steps; glide g = fraction of each step spent moving to the next (smoothstep)
+        const S = L.steps, N = S.length, x = ph * N, i = Math.min(N - 1, x | 0), f = x - i, a = S[i], b = S[(i + 1) % N], g = L.glide;
+        if (g <= 0.001) return a; const w = clamp((f - (1 - g)) / g, 0, 1); return a + (b - a) * w * w * (3 - 2 * w); }
       case 0: return Math.sin(TWO_PI * ph);
       case 1: return 1 - 4 * Math.abs(ph - 0.5);
       case 2: return 2 * ph - 1;
@@ -1554,18 +1593,22 @@ var STRATA_DSP = (function () {
         ph: new Float64Array(MAX_UNISON), scan: 0, fmC: 0, fmM: 0, fmS: 0, fmPrev: 0,
         grains: Array.from({ length: MAX_GRAINS }, () => ({ on: false, pos: 0, inc: 0, w: 0, wi: 0, gl: 0, gr: 0, fr: 0 })), gNext: 0, gPos: 0,
         hA: 0, hB: 0,
-        mod: [0, 1].map(() => ({ ph: 0, hold: [0, 0], cnt: 0, lp: [0, 0], comb: null, ci: 0, hil: null, ph2: 0 })),
+        mod: [0, 1].map(() => ({ ph: 0, hold: [0, 0], cnt: 0, lp: [0, 0], comb: null, ci: 0, hil: null, ph2: 0, sg: null })),
         f: new Float64Array(16), uG: new Float64Array(MAX_UNISON), ph1: new Float64Array(2 * MAX_PHASER_STAGES), fm1: [0, 0], ampG: 0, gL: 0, gR: 0, cut: 0, eA: envState(), eF: envState(), eM: envState(),
       }));
       return { active: false, note: 60, vel: 1, cp: null, age: 0, rel: false, held: false, xf: 1, xfT: 1, xfStep: 0, kill: false, ch: chs, time: 0,
-        lfo: [0, 1, 2, 3].map(() => ({ ph: 0, a: 0, b: 0 })), drift: [0, 1, 2].map(() => ({ a: 0, b: 0, t: 0, len: 4, v: 0 })), rng: null };
+        lfo: [0, 1, 2, 3].map(() => ({ ph: 0, a: 0, b: 0, sm: NaN, sm2: NaN })), drift: [0, 1, 2].map(() => ({ a: 0, b: 0, t: 0, len: 4, v: 0 })), rng: null };
     }
     setPatch(params, meta, mode) {
       const cp = compilePatch(params, meta, this.spec);
+      // allocate sync-granulator buffers here (message handler), never in the audio callback
+      for (let c = 0; c < 3; c++) for (let m = 0; m < 2; m++) if (cp.ch[c].on && cp.ch[c].mods[m].type === 'sync') for (const v of this.voices) { const st = v.ch[c].mod[m]; if (!st.sg) st.sg = { buf: new Float32Array(2 * SYNC_BUF), w: 0, next: 0, k: 0, g: [{ on: false, pos: 0, inc: 1, age: 0, len: 1 }, { on: false, pos: 0, inc: 1, age: 0, len: 1 }] }; }
       const old = this.cp; this.cp = cp;
       if (!old || mode === 'hard') { for (const v of this.voices) if (v.active) v.cp = cp; return; }
       if (mode === 'update') { for (const v of this.voices) if (v.active && v.cp === old) v.cp = cp; return; }
-      // crossfade: respawn held voices on the new patch (no retrigger), fade old ones over 150 ms
+      // crossfade: respawn held voices on the new patch (no retrigger), fade old ones over 150 ms.
+      // The old patch keeps its own copy of the mono LFO state, so fading voices keep their modulation (no jump to the new shapes)
+      old.mono = this.monoLfo.map((x) => ({ ph: x.ph, a: x.a, b: x.b })); old.monoVal = Float64Array.from(this.monoVal || new Float64Array(4));
       const fade = Math.max(1, Math.round(0.15 * this.sr));
       const held = this.voices.filter((v) => v.active && !v.rel && !v.kill);
       for (const v of held) {
@@ -1606,7 +1649,7 @@ var STRATA_DSP = (function () {
         for (let u = 0; u < MAX_UNISON; u++) { s.ph[u] = r(); s.uG[u] = -1; } s.uUF = null; // -1: snap to target on the first block
         s.scan = r(); s.fmC = 0; s.fmM = 0; s.fmS = 0; s.fmPrev = 0; s.gNext = 0; s.gPos = 0; s.hA = r() * 0.5; s.hB = r() * 0.5;
         for (const g of s.grains) g.on = false;
-        for (const m of s.mod) { m.ph = 0; m.hold[0] = m.hold[1] = 0; m.cnt = 0; m.lp[0] = m.lp[1] = 0; m.ci = 0; if (m.comb) m.comb.fill(0); if (m.hil) m.hil.fill(0); m.ph2 = 0; }
+        for (const m of s.mod) { m.ph = 0; m.hold[0] = m.hold[1] = 0; m.cnt = 0; m.lp[0] = m.lp[1] = 0; m.ci = 0; if (m.comb) m.comb.fill(0); if (m.hil) m.hil.fill(0); m.ph2 = 0; if (m.sg) { m.sg.buf.fill(0); m.sg.w = 0; m.sg.next = 0; for (const gr of m.sg.g) gr.on = false; } }
         s.f.fill(0); s.ph1.fill(0); s.fm1[0] = s.fm1[1] = 0; s.ampG = 0; s.gL = 0; s.gR = 0; s.cut = 0;
         if (from) { // jump envelopes: past first segment -> sustain point, else same relative time
           const o = from.ch[c];
@@ -1617,7 +1660,7 @@ var STRATA_DSP = (function () {
           s.ampG = o.ampG; s.gL = o.gL; s.gR = o.gR; s.cut = o.cut;
         } else { envStart(s.eA, C.envAmp, this.measure); envStart(s.eF, C.envFlt, this.measure); envStart(s.eM, C.envMod, this.measure); }
       }
-      for (const l of v.lfo) { l.ph = r(); l.a = r() * 2 - 1; l.b = r() * 2 - 1; }
+      for (const l of v.lfo) { l.ph = r(); l.a = r() * 2 - 1; l.b = r() * 2 - 1; l.sm = NaN; l.sm2 = NaN; }
       for (const d of v.drift) { d.a = r() * 2 - 1; d.b = r() * 2 - 1; d.t = 0; d.len = 3 + r() * 4; d.v = d.a; }
     }
     noteOff(note) {
@@ -1637,9 +1680,12 @@ var STRATA_DSP = (function () {
       for (let k = 0; k < 4; k++) {
         const L = cp.lfo[k]; if (L.d[0] < 0 && L.d[1] < 0) continue;
         let val;
-        if (L.voice) { const st = v.lfo[k]; st.ph += L.rate * dt; if (st.ph >= 1) { st.ph -= Math.floor(st.ph); st.a = st.b; st.b = v.rng() * 2 - 1; if (L.shape === 4) st.a = st.b; } val = lfoValue(L.shape, st.ph, st); }
-        else val = this.monoVal[k];
+        if (L.voice) { const st = v.lfo[k]; st.ph += L.rate * dt; if (st.ph >= 1) { st.ph -= Math.floor(st.ph); st.a = st.b; st.b = v.rng() * 2 - 1; if (L.shape === 4) st.a = st.b; } val = lfoValue(L.shape, st.ph, st, L); }
+        else val = (v.cp !== this.cp && v.cp.monoVal ? v.cp.monoVal : this.monoVal)[k];
         const fade = L.fade > 0.01 ? Math.min(1, v.time / L.fade) : 1; val *= fade;
+        // two-stage 3 ms slew (≈ 8 ms to settle, no slope kink): hard LFO steps (square, s&h, drawn with no glide) never click on a gain
+        const ls = v.lfo[k];
+        if (ls.sm !== ls.sm) ls.sm = ls.sm2 = val; else { const kS = 1 - Math.exp(-n / (0.003 * sr)); ls.sm += (val - ls.sm) * kS; ls.sm2 += (ls.sm - ls.sm2) * kS; val = ls.sm2; }
         for (let j = 0; j < 2; j++) { const d = L.d[j]; if (d >= 0) mod[d] += val * L.a[j]; }
       }
       // velocity (0..1) and key position (C4 = 0, ±24 semitones = ±1), constant per note
@@ -1831,6 +1877,21 @@ var STRATA_DSP = (function () {
             ph += inc; ph -= Math.floor(ph); ph2 += inc2; ph2 -= Math.floor(ph2);
           }
           st.ph = ph; st.ph2 = ph2; break; }
+        case 'sync': { // pitch-synchronous re-graining: two overlapping Hann grains per (grain length / 2), read at a shifted rate
+          const G = st.sg; if (!G) break; // buffers are allocated in setPatch, never here
+          const SZ = SYNC_BUF, buf = G.buf, period = sr / Math.max(20, f0), rate = Math.pow(2, (b - 0.5) * 2);
+          const len = Math.max(32, Math.min(Math.round(period * (1 + 7 * a)), Math.floor((SZ - 64) / Math.max(1, rate)))), hop = len / 2;
+          for (let i = 0; i < n; i++) {
+            const xl = bL[i], xr = bR[i]; buf[G.w] = xl; buf[SZ + G.w] = xr;
+            if (--G.next <= 0) { const gr = G.g[G.k]; G.k ^= 1; gr.on = true; gr.age = 0; gr.len = len; gr.pos = G.w - len * rate - 2; if (gr.pos < 0) gr.pos += SZ; gr.inc = rate; G.next += Math.max(1, Math.round(hop)); }
+            let yl = 0, yr = 0;
+            for (let k = 0; k < 2; k++) { const gr = G.g[k]; if (!gr.on) continue; const wv = 0.5 - 0.5 * Math.cos((TWO_PI * gr.age) / gr.len); const ri = gr.pos | 0, rf = gr.pos - ri, rj = (ri + 1) % SZ;
+              yl += (buf[ri] + (buf[rj] - buf[ri]) * rf) * wv; yr += (buf[SZ + ri] + (buf[SZ + rj] - buf[SZ + ri]) * rf) * wv;
+              gr.pos += gr.inc; if (gr.pos >= SZ) gr.pos -= SZ; if (++gr.age >= gr.len) gr.on = false; }
+            G.w = (G.w + 1) % SZ;
+            bL[i] = xl + mix * (yl - xl); bR[i] = xr + mix * (yr - xr);
+          }
+          break; }
         case 'comb': { if (!st.comb) st.comb = new Float32Array(4096 * 2);
           const freq = f0 * 0.5 * Math.pow(2, a * 3); const D = clamp(sr / freq, 2, 4000); const fb = b * 0.95; const buf = st.comb; let w = st.ci; const outG = 1 - fb * 0.6;
           for (let i = 0; i < n; i++) {
@@ -2049,6 +2110,9 @@ var STRATA_DSP = (function () {
       }
     }
 
+    stepMono(cp, sts, out, m) {
+      for (let k = 0; k < 4; k++) { const L = cp.lfo[k], st = sts[k]; st.ph += (L.rate * m) / this.sr; if (st.ph >= 1) { st.ph -= Math.floor(st.ph); st.a = st.b; st.b = this.rng() * 2 - 1; if (L.shape === 4) st.a = st.b; } out[k] = lfoValue(L.shape, st.ph, st, L); }
+    }
     // ---------- main process ----------
     process(outL, outR, n) {
       const sr = this.sr;
@@ -2060,7 +2124,8 @@ var STRATA_DSP = (function () {
         if (cp) {
           // mono LFOs
           this.monoVal = this.monoVal || new Float64Array(4);
-          for (let k = 0; k < 4; k++) { const L = cp.lfo[k], st = this.monoLfo[k]; st.ph += (L.rate * m) / sr; if (st.ph >= 1) { st.ph -= Math.floor(st.ph); st.a = st.b; st.b = this.rng() * 2 - 1; if (L.shape === 4) st.a = st.b; } this.monoVal[k] = lfoValue(L.shape, st.ph, st); }
+          this.stepMono(cp, this.monoLfo, this.monoVal, m); this.blk = (this.blk || 0) + 1;
+          for (const v of this.voices) if (v.active && v.cp !== cp && v.cp.mono && v.cp.blk !== this.blk) { v.cp.blk = this.blk; this.stepMono(v.cp, v.cp.mono, v.cp.monoVal, m); } // patches still fading out
           for (const v of this.voices) if (v.active) this.renderVoice(v, m);
           // adaptive guard: drop the oldest released voices when overloaded
           if (this.quality < 0.4) { let rel = this.voices.filter((v) => v.active && v.rel && !v.kill); if (rel.length > 2) { rel.sort((a, b) => a.age - b.age); rel[0].kill = true; rel[0].xfT = 0; rel[0].xfStep = 1 / (0.01 * sr); } }
@@ -2120,7 +2185,7 @@ var STRATA_DSP = (function () {
     }
   }
 
-  return { StrataEngine, buildSources, makeFFT, compilePatch, hazeRatios, checkSpec, IMPL, UNISON_ORDER, unisonKeep };
+  return { StrataEngine, buildSources, makeFFT, compilePatch, hazeRatios, checkSpec, IMPL, UNISON_ORDER, unisonKeep, lfoValue };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = STRATA_DSP;
 // == DSP END ==
@@ -2330,11 +2395,15 @@ async function doMutate(opts) {
   opts = opts || {};
   if (S.busy || !S.current) return;
   if (!Audio.ready) await startAudio();
-  const T = targets();
-  if (!T.length) { toast('No presets match the selected tags.', true); return; }
   let parentEntry, entry = null;
+  const retryOf = opts.retry ? S.hist.entries[S.entryId] : null;
+  const partnerId = opts.retry ? retryOf && retryOf.partnerId : opts.breed || null;
+  const partner = partnerId ? S.hist.entries[partnerId] : null;
+  if (partnerId && !partner) { toast('The entry this was bred with is gone, so it cannot be retried.', true); return; }
+  const T = partner ? C.breedTargets(partner) : targets();
+  if (!T.length) { toast('No presets match the selected tags.', true); return; }
   if (opts.retry) {
-    entry = S.hist.entries[S.entryId];
+    entry = retryOf;
     if (!entry || !C.histCanRetry(S.hist, S.entryId)) { toast('Retry needs an unstarred mutation with no children.', true); return; }
     if (entry.edited && !(await confirmDlg('Retry discards your edits to “' + entry.name + '”. Continue?'))) return;
     parentEntry = S.hist.entries[entry.parentId];
@@ -2342,8 +2411,9 @@ async function doMutate(opts) {
     if (!S.entryId) { const root = C.histAddRoot(S.hist, S.current); S.entryId = root.id; persistEntry(root); }
     else { S.hist.entries[S.entryId].patch = C.deepClone(S.current); }
     parentEntry = S.hist.entries[S.entryId];
+    if (partner && partner.id === parentEntry.id) { toast('Pick a different entry to breed with.', true); return; }
   }
-  const module = opts.retry ? entry.module : opts.module || null;
+  const module = partner ? null : opts.retry ? entry.module : opts.module || null;
   const parentPatch = parentEntry.patch;
   const locked = module ? C.onlyModuleUnlocked(module) : C.lockedSetOf(S.current);
   const layers = module ? { env: true, lfo: false, macro: false } : C.deepClone(S.current.layers);
@@ -2356,15 +2426,15 @@ async function doMutate(opts) {
   S.busy = false;
   if (gen !== S.gen || !S.hist.entries[parentEntry.id] || (opts.retry && !S.hist.entries[entry.id])) { updateButtons(); return; } // superseded by a load, history edit or clear
   if (!res) { toast('Mutation came out silent — try again or change tags.', true); updateButtons(); return; }
-  const prov = { kind: module ? 'module' : 'mutate', seed: res.report.seed, m: S.m, r: S.r, focus: S.focus, tags: [...S.tags], targetIds: res.report.targetIds, targetsHash: C.targetsHash(T), primaryId: res.report.primaryId, locks: { locked, layers }, module };
+  const prov = { kind: partner ? 'breed' : module ? 'module' : 'mutate', partnerId: partner ? partner.id : null, seed: res.report.seed, m: S.m, r: S.r, focus: S.focus, tags: partner ? [] : [...S.tags], targetIds: res.report.targetIds, targetsHash: C.targetsHash(T), primaryId: res.report.primaryId, locks: { locked, layers }, module };
   res.child.locks = C.deepClone(S.current.locks); res.child.layers = C.deepClone(S.current.layers);
   const e2 = opts.retry ? C.histRetry(S.hist, entry.id, res.child, prov) : C.histAddChild(S.hist, parentEntry.id, res.child, prov);
   persistEntry(e2);
   S.current = C.deepClone(e2.patch); S.entryId = e2.id;
   resetFineTuning(); sendPatch(S.current, 'xfade');
   renderAll();
-  const prim = S.lib.find((p) => p.id === res.report.primaryId);
-  setDirInfo((opts.retry ? 'Retried' : 'Mutated') + ' toward ' + (prim ? prim.name : '?') + (res.report.transplanted.length ? ' · channel ' + res.report.transplanted.join('+') + ' transplanted' : '') + (res.report.attempts > 1 ? ' · re-rolled ×' + (res.report.attempts - 1) : '') + ' · ' + Math.round(performance.now() - t0) + ' ms');
+  const prim = partner || S.lib.find((p) => p.id === res.report.primaryId);
+  setDirInfo((opts.retry ? 'Retried' : partner ? 'Bred' : 'Mutated') + ' toward ' + (prim ? prim.name : '?') + (res.report.transplanted.length ? ' · channel ' + res.report.transplanted.join('+') + ' transplanted' : '') + (res.report.attempts > 1 ? ' · re-rolled ×' + (res.report.attempts - 1) : '') + ' · ' + Math.round(performance.now() - t0) + ' ms');
 }
 function setDirInfo(t) { $('#dirInfo').textContent = t; }
 
@@ -2563,10 +2633,17 @@ function renderHistory() {
   for (const e of list) {
     wrap.append(h('div', { class: 'hrow' + (e.id === S.entryId ? ' current' : ''), tabindex: 0, role: 'button', 'aria-label': e.name, onclick: () => loadEntry(e.id), onkeydown: (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); loadEntry(e.id); } else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) { ev.preventDefault(); const r = ev.currentTarget.getBoundingClientRect(); entryMenu({ clientX: r.left + 40, clientY: r.bottom, preventDefault() {} }, e); } }, oncontextmenu: (ev) => { ev.preventDefault(); entryMenu(ev, e); }, title: 'Right-click for actions' },
       h('button', { class: 'star' + (e.starred ? ' on' : ''), 'aria-label': e.starred ? 'Unstar' : 'Star', onclick: (ev) => { ev.stopPropagation(); toggleStar(e.id); } }, e.starred ? '★' : '☆'),
-      h('span', null, e.name, e.edited ? h('span', { class: 'ed' }, ' · edited') : '', e.targetsHash != null && e.targetsHash !== C.targetsHash(S.lib.filter((p) => e.targetIds.includes(p.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) ? h('span', { class: 'ed', title: 'The library changed since this mutation; re-running it would differ' }, ' · not reproducible') : ''),
-      h('span', { class: 'meta' }, e.kind === 'load' ? 'loaded' : (e.module ? e.module.replace('.', ' ') + ' · ' : '') + 'm' + Math.round(e.m * 100) + ' r' + Math.round(e.r * 100))));
+      h('span', null, e.name, e.edited ? h('span', { class: 'ed' }, ' · edited') : '', e.targetsHash != null && !reproducible(e) ? h('span', { class: 'ed', title: 'The library changed since this mutation; re-running it would differ' }, ' · not reproducible') : ''),
+      h('span', { class: 'meta' }, e.kind === 'load' ? 'loaded' : (e.partnerId ? '× ' + partnerName(e) + ' · ' : '') + (e.module ? e.module.replace('.', ' ') + ' · ' : '') + 'm' + Math.round(e.m * 100) + ' r' + Math.round(e.r * 100)),
+      h('button', { class: 'more', 'aria-label': 'Actions for ' + e.name, onclick: (ev) => { ev.stopPropagation(); const r = ev.currentTarget.getBoundingClientRect(); entryMenu({ clientX: r.left, clientY: r.bottom }, e); } }, '⋯')));
   }
   body.append(wrap);
+}
+function partnerName(e) { const p = S.hist.entries[e.partnerId]; return p ? p.name : 'deleted entry'; }
+// would re-running this entry's mutation give the same result? (same targets, unchanged)
+function reproducible(e) {
+  if (e.partnerId) { const p = S.hist.entries[e.partnerId]; return !!p && C.targetsHash(C.breedTargets(p)) === e.targetsHash; }
+  return e.targetsHash === C.targetsHash(S.lib.filter((p) => e.targetIds.includes(p.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
 }
 function renderTree(list) {
   const kids = {}; const roots = [];
@@ -2577,13 +2654,46 @@ function renderTree(list) {
   const maxX = Math.max(...Object.values(pos).map((p) => p.x)) + 140, maxY = row * H + 20;
   const ns = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('class', 'tree'); svg.setAttribute('width', maxX); svg.setAttribute('height', maxY);
   for (const e of list) if (e.parentId && pos[e.parentId]) { const a = pos[e.parentId], b = pos[e.id]; const l = document.createElementNS(ns, 'line'); l.setAttribute('x1', a.x); l.setAttribute('y1', a.y); l.setAttribute('x2', b.x); l.setAttribute('y2', b.y); svg.append(l); }
+  for (const e of list) if (e.partnerId && pos[e.partnerId] && pos[e.id]) { const a = pos[e.partnerId], b = pos[e.id]; const l = document.createElementNS(ns, 'line'); l.setAttribute('class', 'breed'); l.setAttribute('x1', a.x); l.setAttribute('y1', a.y); l.setAttribute('x2', b.x); l.setAttribute('y2', b.y); svg.append(l); }
   for (const e of list) {
-    const p = pos[e.id]; const g = document.createElementNS(ns, 'g'); g.setAttribute('class', 'node' + (e.id === S.entryId ? ' current' : '') + (e.starred ? ' starred' : '')); g.setAttribute('tabindex', '0');
+    const p = pos[e.id]; const g = document.createElementNS(ns, 'g'); g.setAttribute('class', 'node' + (e.id === S.entryId ? ' current' : '') + (e.starred ? ' starred' : '')); g.setAttribute('tabindex', '0'); g.setAttribute('data-id', e.id);
     g.innerHTML = `<circle cx="${p.x}" cy="${p.y}" r="5"/><text x="${p.x + 8}" y="${p.y + 3}">${(e.starred ? '★ ' : '') + escapeHtml(e.name.replace(e.base, '').trim() || e.name)}</text>`;
-    g.addEventListener('click', () => loadEntry(e.id)); g.addEventListener('contextmenu', (ev) => { ev.preventDefault(); entryMenu(ev, e); }); g.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadEntry(e.id); });
+    g.addEventListener('click', () => loadEntry(e.id)); g.addEventListener('contextmenu', (ev) => { ev.preventDefault(); entryMenu(ev, e); }); g.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadEntry(e.id); else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) { ev.preventDefault(); const r = g.getBoundingClientRect(); entryMenu({ clientX: r.left + 20, clientY: r.bottom }, e); } });
     const t = document.createElementNS(ns, 'title'); t.textContent = e.name; g.append(t); svg.append(g);
   }
   return h('div', { style: 'overflow:auto' }, svg);
+}
+// drawn LFO shape: 32 bipolar bars; drag to draw, ←/→ pick a step, ↑/↓ change it (Shift: coarse), Home resets to the default
+function stepsEditor(id, title) {
+  const e = C.BY_ID[id]; const N = C.LFO_STEPS; let sel = 0;
+  const cv = h('canvas', { class: 'steps', tabindex: 0, role: 'slider', 'aria-label': title + ' drawn shape, step', 'aria-valuemin': -1, 'aria-valuemax': 1 });
+  const vals = () => S.current.params[id];
+  const draw = () => {
+    const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, W = Math.max(1, r.width), H = Math.max(1, r.height);
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    g.strokeStyle = '#2a2733'; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+    const bw = W / N, v = vals(), foc = document.activeElement === cv;
+    for (let i = 0; i < N; i++) { const y = H / 2 - (v[i] * (H / 2 - 2)); g.fillStyle = foc && i === sel ? '#3fc6b0' : '#7c5cff'; g.fillRect(i * bw + 1, Math.min(y, H / 2), Math.max(1, bw - 2), Math.max(1, Math.abs(y - H / 2))); }
+    cv.setAttribute('aria-valuenow', v[sel].toFixed(2)); cv.setAttribute('aria-valuetext', 'step ' + (sel + 1) + ' of ' + N + ': ' + v[sel].toFixed(2));
+  };
+  const setStep = (i, x) => { const a = vals().slice(); a[i] = C.validSteps([...Array(N)].map((_, k) => (k === i ? x : a[k])), e.def)[i]; S.current.params[id] = a; markEdited(); sendPatch(S.current); draw(); };
+  const at = (ev) => { const r = cv.getBoundingClientRect(); return { i: Math.max(0, Math.min(N - 1, Math.floor(((ev.clientX - r.left) / r.width) * N))), v: 1 - (2 * (ev.clientY - r.top)) / r.height }; };
+  let down = false, last = -1;
+  cv.addEventListener('pointerdown', (ev) => { down = true; cv.setPointerCapture(ev.pointerId); cv.focus(); const p = at(ev); sel = last = p.i; setStep(p.i, p.v); });
+  cv.addEventListener('pointermove', (ev) => { if (!down) return; const p = at(ev); const a = last < 0 ? p.i : last; for (let i = Math.min(a, p.i); i <= Math.max(a, p.i); i++) vals()[i] = Math.max(-1, Math.min(1, p.v)); sel = last = p.i; setStep(p.i, p.v); });
+  cv.addEventListener('pointerup', () => { down = false; last = -1; updateHeader(); });
+  cv.addEventListener('keydown', (ev) => {
+    const st = ev.shiftKey ? 0.25 : 0.05;
+    if (ev.key === 'ArrowLeft') sel = (sel + N - 1) % N; else if (ev.key === 'ArrowRight') sel = (sel + 1) % N;
+    else if (ev.key === 'ArrowUp') setStep(sel, vals()[sel] + st); else if (ev.key === 'ArrowDown') setStep(sel, vals()[sel] - st);
+    else if (ev.key === 'Home') { S.current.params[id] = e.def.slice(); markEdited(); sendPatch(S.current); }
+    else return;
+    ev.preventDefault(); draw();
+  });
+  cv.addEventListener('focus', draw); cv.addEventListener('blur', draw);
+  requestAnimationFrame(draw);
+  return h('div', { class: 'steps-wrap' }, cv, h('div', { class: 'muted', style: 'font-size:10px' }, 'Draw · ←/→ step · ↑/↓ value · Home reset'));
 }
 function escapeHtml(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 function entryMenu(ev, e) {
@@ -2592,6 +2702,7 @@ function entryMenu(ev, e) {
     [e.starred ? 'Unstar' : 'Star', () => toggleStar(e.id)],
     ['Rename…', async () => { const n = await promptDlg('Rename entry', e.name); if (n) { C.histRename(S.hist, e.id, n); if (e.id === S.entryId) S.current.name = e.name; persistEntry(e); renderAll(); } }],
     ['Save as preset…', () => { loadEntry(e.id); saveUserPreset(); }],
+    ...(S.current && S.entryId && e.id !== S.entryId ? [['Breed current toward this', () => doMutate({ breed: e.id })]] : []),
     ['Export lineage', () => exportLineage(e.id)],
   ]);
 }
@@ -2646,7 +2757,13 @@ function renderModPage() {
   const lfoCard = h('div', { class: 'card' }, h('h3', null, 'LFOs and note sources'));
   const lg = h('div', { class: 'lfo-grid' });
   for (const M of C.MOD_SOURCES) lg.append(h('div', null, h('div', { class: 'muted', style: 'font-size:11px;margin-bottom:2px' }, C.MOD_SOURCE_LABELS[M]), h('div', { class: 'ctl-row' }, C.PARAMS_OF_MODULE[M].map((e) => paramControl(e.id)))));
-  for (let k = 1; k <= C.LFOS; k++) { const L = 'lfo' + k; lg.append(h('div', null, h('div', { class: 'muted', style: 'font-size:11px;margin-bottom:2px' }, 'LFO ' + k), h('div', { class: 'ctl-row' }, C.PARAMS_OF_MODULE[L].map((e) => paramControl(e.id))))); }
+  for (let k = 1; k <= C.LFOS; k++) {
+    const L = 'lfo' + k; const ps = C.PARAMS_OF_MODULE[L].filter((e) => C.isParamActive(S.current, e)); // the drawn shape and glide show only for the drawn shape
+    const rer = () => renderModPage();
+    lg.append(h('div', null, h('div', { class: 'muted', style: 'font-size:11px;margin-bottom:2px' }, 'LFO ' + k),
+      h('div', { class: 'ctl-row' }, ps.filter((e) => e.kind !== 'steps' && e.id !== L + '.glide').map((e) => paramControl(e.id, { rerender: rer }))),
+      ...ps.filter((e) => e.kind === 'steps').map((e) => h('div', { class: 'steps-row' }, stepsEditor(e.id, 'LFO ' + k), paramControl(L + '.glide')))));
+  }
   lfoCard.append(lg); w.append(lfoCard);
   const macCard = h('div', { class: 'card' }, h('h3', null, 'Macros', h('span', { class: 'muted', style: 'text-transform:none;letter-spacing:0' }, 'Mod wheel → 1 · Aftertouch → 2')));
   const mg = h('div', { class: 'macro-grid' });
